@@ -56,13 +56,6 @@ class Stripe_Provider extends Abstract_Provider {
 		return isset( $input['payment_intent_id'] ) && is_string( $input['payment_intent_id'] ) ? $input['payment_intent_id'] : null;
 	}
 
-	public function api_routes(): array {
-		return [
-			'intent'  => '/payment/stripe/create-payment-intent',
-			'confirm' => '/payment/stripe/first-sale/payments/confirm',
-		];
-	}
-
 	/** Back from a 3DS / Alipay page: ?payment_intent=pi_…&redirect_status=… */
 	public function redirect_return( array $query ): ?array {
 		$pi     = isset( $query['payment_intent'] ) ? sanitize_text_field( wp_unslash( (string) $query['payment_intent'] ) ) : '';

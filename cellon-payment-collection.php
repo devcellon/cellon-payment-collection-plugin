@@ -29,7 +29,6 @@ $cellon_pc_files = [
 	'includes/api/class-api-response.php',
 	'includes/api/class-http-transport.php',
 	'includes/api/interface-payment-api.php',
-	'includes/api/class-current-payment-api.php',
 	'includes/api/class-common-payment-api.php',
 	'includes/api/class-customer-api.php',
 	'includes/providers/interface-provider.php',

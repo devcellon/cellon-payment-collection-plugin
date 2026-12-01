@@ -2,9 +2,10 @@
 /**
  * BridgerPay (Checkout widget or BLOX card fields).
  *
- * Uses only the routes of the API `bridgerpay-gateway` release that the browser core was verified
- * against (nexus-payment-gateways/docs/payment-plugin-bridgerpay-v0.1.md). On by default; an API
- * environment without these routes answers 404 at intent and the checkout moves to the next provider.
+ * Intent and confirm go to the shared first-sale routes (payment_provider_slug "bridgerpay"); the BLOX
+ * charge-token has no shared route and keeps its own (api_routes()). Flow verified in
+ * nexus-payment-gateways/docs/payment-plugin-bridgerpay-v0.1.md. On by default; an API environment without
+ * these routes answers 404 at intent and the checkout moves to the next provider.
  *
  * @package Cellon\PaymentCollection
  */
@@ -55,11 +56,9 @@ class Bridgerpay_Provider extends Abstract_Provider {
 		];
 	}
 
-	/** Routes of the API `bridgerpay-gateway` release. */
+	/** BLOX token charge: the one BridgerPay step with no shared first-sale route. */
 	public function api_routes(): array {
 		return [
-			'intent'       => '/payment/bridgerpay/create-payment-intent',
-			'confirm'      => '/payment/bridgerpay/first-sale/payments/confirm',
 			'charge_token' => '/payment/bridgerpay/first-sale/payments/charge-token',
 		];
 	}

@@ -318,7 +318,8 @@ final class Flow_Log {
 	}
 
 	/**
-	 * The provider of a first-sale payment call: the common API names it in the body, today's routes in the path.
+	 * The provider of a first-sale payment call: this plugin's calls name it in the body (payment_provider_slug); the
+	 * path is read for the Core plugin's own calls, which still use per-gateway routes.
 	 *
 	 * @param array<string,mixed> $body
 	 */

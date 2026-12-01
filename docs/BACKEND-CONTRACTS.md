@@ -2,7 +2,44 @@
 
 This lists what the Cellon API must provide, or change, for each flow. It covers what the plugin sends, what it expects back, and what is missing. No route here was invented: each one is used by the Core plugin today or documented in `nexus-payment-gateways`. Where a better route would help, it is marked **Proposal**.
 
-Status key: **Ready** = the plugin can run it against today's routes. **Needed** = the plugin is built for it but depends on the API change. **Proposal** = no contract exists; the plugin does not run it.
+Status key: **Ready** = the plugin can run it against the routes it calls (R below). **Needed** = the plugin is built for it but depends on the API change. **Proposal** = no contract exists; the plugin does not run it.
+
+---
+
+## R. Routes: always the shared first-sale routes (since 2026-12-01)
+
+Every first-sale intent and confirm, for every gateway, goes to the two shared routes the backend team asked for. There is no setting, and the plugin no longer calls the old per-gateway first-sale routes.
+
+| Step | Route | Body |
+| --- | --- | --- |
+| Intent / order / session | `POST /payment/first-sale/payments/initiate` | the gateway's intent fields + `payment_provider_slug` + `payment_provider_detail_id` (+ `customer_email` when the customer typed one) |
+| Confirm | `POST /payment/first-sale/payments/confirm` | the gateway's confirm fields + `payment_provider_slug` + `payment_provider_detail_id`; never `email` or `customer_email` |
+
+Nexus picks the gateway from `payment_provider_slug`, checks the body against that gateway's Joi schema (a key it does not list: 422 `VALIDATION_ERROR`), checks the account, then runs the gateway's old handler, so success answers are those of the per-gateway routes. `payment_provider_detail_id` is a positive integer, or `null` for the site's generic account.
+
+Allowed keys besides `payment_provider_slug` and `payment_provider_detail_id` (\* = required), and what the plugin sends:
+
+| Gateway | initiate | confirm |
+| --- | --- | --- |
+| stripe | `email`\*, `quiz_result_id`\*, `user_on_iqbooster`\*, `prc_id`, `pricing_discount`, `payment_method_type`, `ab_testing_price_category`, `customer_email`. Plugin: the context fields, `payment_method_type` | `payment_intent_id`\*, `quiz_result_id`\*, `user_on_iqbooster`\*, `prc_id`, `pricing_discount`, `ab_testing_price_category` |
+| solidgate | same as stripe. Plugin: the context fields | `payment_obj`\* (object) + the stripe confirm keys without `payment_intent_id` |
+| paypal | `email`\*, `quiz_result_id`\*, `customer_email`; any other key passes. Plugin: the context fields, `payment_method_type: "paypal"`, `return_url`, `cancel_url` | `quiz_result_id`\* and optional `user_on_iqbooster`, `prc_id`, `pricing_discount`, `ab_testing_price_category`, `charge_id`, `item_price`, `payment_method_id`, `payment_status`, `paypal_customer_email`, `paypal_order_id`, `payment_method`, `paypal_customer_id` (P1) |
+| bridgerpay | same as stripe, plus `bridgerpay_session` (object) and `bridgerpay_mode` (`checkout` / `blox`) | `order_id`\* + the stripe confirm keys without `payment_intent_id` |
+| evervault | same as stripe, plus `card`\* (`ev:` ciphertext), `previous_payment_intent_id`, `three_ds_session_id`. The plugin pays in this one call (E) | exactly one of `payment_intent_id` / `order_id`; `card` only with `order_id`; the stripe confirm keys. Not used by the plugin |
+
+Account answers, sent before the gateway's handler runs, read by `data.code`:
+
+| Answer | At intent (nothing charged) | At confirm |
+| --- | --- | --- |
+| 422 `INVALID_PAYMENT_ACCOUNT` (not this gateway's account) | A failed intent: the checkout moves on to the next provider, as for any intent the API refuses. | An unclear outcome: the provider may already hold the money and nothing was recorded. The attempt is **held**: the page checks the quiz result (`/status`), and this checkout takes no other payment unless that check finds the sale. |
+| 409 `PAYMENT_ACCOUNT_INACTIVE` (turned off; "please reload the page") | Same. | Same. Not BridgerPay's "still processing" 409: the browser stops polling at once. |
+| 422, no code, "Payment provider not supported on this route" | A failed intent. | Rejected (checked before the next payment). |
+
+The same account check runs on `/payment/first-sale/payments/3ds-session` (Evervault) and on the one-call Evervault initiate, where nothing has been charged yet: both are handled as a failed intent.
+
+**No shared version; these keep their own route:** cross sale `/payment/cross-sale/payments/confirm` (X), `/questions/results` (C2), BridgerPay BLOX `/payment/bridgerpay/first-sale/payments/charge-token` (B), Evervault 3DS `/payment/first-sale/payments/3ds-session` (E3).
+
+**Release.** The shared routes exist only on the Nexus branch `feature/evervault-bridgerpay-integration` (added 2026-11-03, IQTEST-1753), not on `main` or in any tag yet (latest v3.0.70). An API on `main` answers 404: the plugin skips every provider and the page shows no payment method. The plugin has no fallback to the old routes. **Request:** release this Nexus version to every environment the sites use before they run the plugin. Staging served the shared routes on 2026-12-01.
 
 ---
 
@@ -43,14 +80,17 @@ After an unclear confirm, the plugin asks `POST /questions/results`. It treats `
 
 ### P1. Confirm must capture or verify on every site: Needed (blocking for PayPal)
 
-`POST /payment/paypal/first-sale/payments/confirm`. The plugin sends only:
+`POST /payment/first-sale/payments/confirm` with `payment_provider_slug: "paypal"` (R). The plugin sends:
 
 ```json
-{ "quiz_result_id": 123, "user_on_iqbooster": false, "prc_id": "", "pricing_discount": { "mdid": "" },
-  "ab_testing_price_category": "…(when set)", "paypal_order_id": "5O190127TN364715T" }
+{ "payment_provider_slug": "paypal", "payment_provider_detail_id": 12,
+  "quiz_result_id": 123, "user_on_iqbooster": false, "prc_id": "", "pricing_discount": { "mdid": "" },
+  "ab_testing_price_category": "…(when set)", "paypal_order_id": "5O190127TN364715T",
+  "payment_method": "paypal", "payment_status": "paid", "charge_id": "", "item_price": 0,
+  "paypal_customer_email": "", "payment_method_id": "", "paypal_customer_id": "" }
 ```
 
-On the common API it also sends `payment_provider_slug`, `payment_provider_detail_id`.
+The browser sends only the approved order id. Everything after `paypal_order_id` is a server-side constant of the reference integration, never browser input.
 
 Required behaviour:
 
@@ -64,7 +104,7 @@ Until P1 is live on a site, the effect is: the customer approves in PayPal, the 
 
 ### P2. Create order: Ready (route exists), please confirm fields
 
-`POST /payment/paypal/first-sale/payments/create-order`, with `email`, `quiz_result_id`, the pricing fields, `return_url` and `cancel_url` (always on the site's own host).
+`POST /payment/first-sale/payments/initiate` with `payment_provider_slug: "paypal"` (R; it runs the create-order handler), with `email`, `quiz_result_id`, the pricing fields, `payment_method_type: "paypal"`, `return_url` and `cancel_url` (always on the site's own host).
 
 Expected response: `order_id`, `public_key` (client id of the account used), `payment_provider_detail_id`. When the order is created on another account than the page loaded, the browser reloads the PayPal SDK once with the new `public_key`.
 
@@ -74,9 +114,9 @@ Expected response: `order_id`, `public_key` (client id of the account used), `pa
 
 | Step | Route | Fields |
 | --- | --- | --- |
-| Intent | `POST /payment/stripe/create-payment-intent` | `email`, `quiz_result_id`, pricing fields, `payment_method_type: ["card"]` |
+| Intent | `POST /payment/first-sale/payments/initiate`, `payment_provider_slug: "stripe"` | `email`, `quiz_result_id`, pricing fields, `payment_method_type: ["card"]` |
 | Expected back | | `client_secret`, `public_key`, `payment_provider_detail_id` (`payment_intent_id` optional) |
-| Confirm | `POST /payment/stripe/first-sale/payments/confirm` | `payment_intent_id` |
+| Confirm | `POST /payment/first-sale/payments/confirm`, `payment_provider_slug: "stripe"` | `payment_intent_id` |
 
 Requests to the backend:
 
@@ -87,31 +127,33 @@ Requests to the backend:
 
 | Step | Route | Fields |
 | --- | --- | --- |
-| Intent | `POST /payment/solidgate/create-payment-intent` | context fields |
+| Intent | `POST /payment/first-sale/payments/initiate`, `payment_provider_slug: "solidgate"` | context fields |
 | Expected back | | `merchantId`, `signature`, `paymentIntent`, `payment_provider_detail_id` |
-| Confirm | `POST /payment/solidgate/first-sale/payments/confirm` | `payment_obj` (Solidgate's success event, as today) |
+| Confirm | `POST /payment/first-sale/payments/confirm`, `payment_provider_slug: "solidgate"` | `payment_obj` (Solidgate's success event, as today) |
 
 **Request:** the API must read the order status from Solidgate (`/api/v1/status` by `order_id`) and must not treat `payment_obj` as proof of payment. Please confirm it does.
 
 ## X. Cross sale: Ready
 
-`POST /payment/cross-sale/payments/confirm` with `quiz_result_id`, `user_on_iqbooster`, `prc_id`, `pricing_discount`, `ab_testing_price_category`, the same body the Core plugin sends. The charge runs on the first sale's saved method. There is no common-API cross-sale route; both adapters use this one.
+`POST /payment/cross-sale/payments/confirm` with `quiz_result_id`, `user_on_iqbooster`, `prc_id`, `pricing_discount`, `ab_testing_price_category`, the same body the Core plugin sends. The charge runs on the first sale's saved method. There is no shared cross-sale route, so the plugin keeps this one.
 
 ---
 
-## B. BridgerPay: Needed (routes exist on the API `bridgerpay-gateway` release, not on staging `main`)
+## B. BridgerPay: Needed (routes exist on the Nexus branch `feature/evervault-bridgerpay-integration`, not on `main`)
 
-The routes are documented and were verified against local Nexus in `nexus-payment-gateways/docs/payment-plugin-bridgerpay-v0.1.md`:
+The flow is documented and was verified against local Nexus in `nexus-payment-gateways/docs/payment-plugin-bridgerpay-v0.1.md`:
 
-- `POST /payment/bridgerpay/create-payment-intent`
-- `POST /payment/bridgerpay/first-sale/payments/confirm`: 409 while processing; the browser polls.
-- `POST /payment/bridgerpay/first-sale/payments/charge-token`: BLOX.
+- Intent: `POST /payment/first-sale/payments/initiate`, `payment_provider_slug: "bridgerpay"`, with `bridgerpay_session` / `bridgerpay_mode` (R).
+- Confirm: `POST /payment/first-sale/payments/confirm`, `payment_provider_slug: "bridgerpay"`: 409 while processing; the browser polls. A 409 with `data.code` `PAYMENT_ACCOUNT_INACTIVE` is not "processing": polling stops and the page checks the quiz result (R).
+- `POST /payment/bridgerpay/first-sale/payments/charge-token`: BLOX. No shared version; the plugin keeps this route.
+
+The per-gateway `/payment/bridgerpay/create-payment-intent` and `/payment/bridgerpay/first-sale/payments/confirm` no longer exist on that branch.
 
 BridgerPay is **on** by default and takes its place in `payment_provider_details` like any other provider. On an API environment without these routes, the 404 at intent moves the checkout silently to the next provider.
 
 Requests to the backend:
 
-- Deploy the `bridgerpay-gateway` release to the environments the sites use.
+- Deploy the branch with the shared routes to the environments the sites use (R).
 - Send BridgerPay entries (with `checkout_mode` and `public_key`) in `payment_provider_details`.
 
 Open points B1–B5 are in the BridgerPay document. B2, a top-level 3DS redirect that leaves the page, needs a return handler, which is not built.
@@ -126,7 +168,7 @@ Evervault's own UI Components collect the payment: its card form, and its Apple 
 
 | | |
 | --- | --- |
-| Route | `POST /payment/first-sale/payments/initiate`, with both adapters (`current` and `common`): the per-gateway `/payment/evervault/*` routes are not used |
+| Route | `POST /payment/first-sale/payments/initiate` (R): the per-gateway `/payment/evervault/*` routes are not used |
 | Body | `payment_provider_slug: "evervault"`, `payment_provider_detail_id`, `email`, `quiz_result_id`, `user_on_iqbooster`, `prc_id`, `pricing_discount` (+ `ab_testing_price_category`, `customer_email` when set) and **one** of `card` / `wallet` (+ `three_ds_session_id` after 3DS, E3) |
 | `card` | `{ number, cvc, exp_month, exp_year }`: number and CVC `ev:` ciphertext only (Nexus's own pattern), expiry month 1–12 and a 2- or 4-digit year; other keys are dropped before the call |
 | 200 | Paid: the confirm's answer (`redirect_page`, `cross_sale` …, plus `psp_name`, `processor_payment_provider_detail_id`) |
@@ -138,7 +180,7 @@ Evervault's own UI Components collect the payment: its card form, and its Apple 
 Requests to the backend:
 
 - **E1: `merchant_id` on `evervault` entries: done (2026-11-26).** The API sends it (`merchant_0353e9725a51` on the staging account), and the Evervault wallet button shows in the wallet slot next to PayPal. The `cellon_payment_collection_evervault_merchant_id` filter can still override it. Apple Pay also needs each domain registered with that Evervault merchant (and Evervault's `/.well-known/apple-developer-merchantid-domain-association` file served on it). Google Pay needs no registration. Both need HTTPS.
-- **E2: accept `wallet` on the Evervault initiate** (today's Joi schema allows `card` only, so a wallet payment gets 422 and nothing is charged). The plugin sends what Evervault's components give, validated (ciphertext `ev:` only for the card numbers):
+- **E2: accept `wallet` on the Evervault initiate. Backend gap, still open (checked 2026-12-01 on `feature/evervault-bridgerpay-integration`).** The shared initiate's Evervault schema has no `wallet` key and requires `card`, so an Apple Pay / Google Pay payment gets 422 `VALIDATION_ERROR` ("wallet is not allowed" / "card is required"); nothing is charged and the checkout moves on like a failed intent. The plugin does not work around it. It sends what Evervault's components give, validated (ciphertext `ev:` only for the card numbers):
 
   ```json
   "wallet": {

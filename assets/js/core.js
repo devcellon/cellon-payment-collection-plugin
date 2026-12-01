@@ -129,6 +129,16 @@
         return GatewayError(stage, "request_failed", error && error.message ? error.message : String(error), error);
     };
 
+    /**
+     * The API refused the payment account before it ran the gateway (shared first-sale routes): turned off since the
+     * page loaded (409 PAYMENT_ACCOUNT_INACTIVE) or not this gateway's (422 INVALID_PAYMENT_ACCOUNT). Read by code, never
+     * by status: at a confirm it is an unclear outcome (verify), not "still processing".
+     */
+    CP.accountRefused = function (error) {
+        var code = String((error && error.code) || "").toUpperCase();
+        return code === "PAYMENT_ACCOUNT_INACTIVE" || code === "INVALID_PAYMENT_ACCOUNT";
+    };
+
     CP.toFailure = function (slug, error, fallbackStage) {
         if (error && error.isGatewayError) {
             return { gateway: slug, stage: error.stage, code: error.code, message: error.message, raw: error.raw };
@@ -201,9 +211,8 @@
     /**
      * Endpoints of one checkout (…/checkouts/<token>). The server builds the API body from its own session;
      * the browser sends the gateway's fields, the account id and, with an intent, the typed address as
-     * customer_email: the common API binds the session (and its card token) to it, and the same address is
-     * saved on the customer after payment — a mismatch breaks the cross sale ("Invalid token"). The current
-     * per-gateway routes reject the key and the server strips it there.
+     * customer_email: the shared first-sale initiate binds the session (and its card token) to it, and the same
+     * address is saved on the customer after payment — a mismatch breaks the cross sale ("Invalid token").
      */
     CP.restClient = function (base) {
         function provider(slug, step, body) {

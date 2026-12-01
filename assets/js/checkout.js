@@ -206,7 +206,7 @@
                 reportedEmail = address || "";
                 var trimmed = reportedEmail.trim();
                 // The next gateway gets the same address: the page's field shows it filled in, and the next
-                // intent carries it as customer_email (common API: the session binds its card token to it)
+                // intent carries it as customer_email (the shared initiate binds the session's card token to it)
                 if (emailInput && (emailInput.value === "" || emailInput.value === copiedEmail)) {
                     emailInput.value = trimmed;
                     copiedEmail = trimmed;

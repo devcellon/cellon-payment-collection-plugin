@@ -35,13 +35,6 @@ class Solidgate_Provider extends Abstract_Provider {
 		];
 	}
 
-	public function api_routes(): array {
-		return [
-			'intent'  => '/payment/solidgate/create-payment-intent',
-			'confirm' => '/payment/solidgate/first-sale/payments/confirm',
-		];
-	}
-
 	/**
 	 * The form's own email field (themes' solidgate.js: success event order.customer_email). Returned to
 	 * the browser, which sends it to this plugin's …/checkouts/<token>/email (PUT /customer/update-customer-email).

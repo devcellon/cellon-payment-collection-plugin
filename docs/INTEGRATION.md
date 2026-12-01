@@ -77,7 +77,6 @@ The few switches that are not Core settings are code-only (`wp-config.php` or th
 
 ```php
 define( 'CELLON_PAYMENT_SITE', 'wwiqtest' );        // iqpro | wwiqtest | wwpersonality; default: detected from the host
-define( 'CELLON_PAYMENT_API_ADAPTER', 'common' );   // default 'current' (per-provider routes); 'common' = /payment/first-sale/payments/initiate|confirm
 define( 'CELLON_PAYMENT_DEBUG', true );             // payment steps to the PHP error log (no tokens, card data or emails); staging only
 
 // Only some providers (default: every registered provider; the API's list still decides per quiz result)
@@ -87,6 +86,25 @@ add_filter( 'cellon_payment_collection_legacy_guards', fn() => [ 'paypal_checkou
 ```
 
 `CELLON_PAYMENT_SITE` is needed only on hosts whose name contains none of `iqpro`, `wwiqtest`, `personality`.
+
+### API routes: always the shared first-sale routes
+
+Every first-sale intent and confirm goes to the Nexus shared routes, for every gateway (Stripe, PayPal, Solidgate, BridgerPay, Evervault). There is no setting, and the plugin never calls the old per-gateway first-sale routes (`/payment/<gateway>/create-payment-intent`, PayPal's `create-order`, `/payment/<gateway>/first-sale/payments/confirm`):
+
+- `POST /payment/first-sale/payments/initiate`
+- `POST /payment/first-sale/payments/confirm`
+
+The paths are relative to the Core plugin's API URL, which already ends in `/api/v1`. The body names the gateway in `payment_provider_slug` and the account in `payment_provider_detail_id` (a positive integer, or `null` for the site's generic account). Nexus checks the body against that gateway's schema; a key the schema does not list gets 422 `VALIDATION_ERROR`. It then checks the account:
+
+| Answer | Meaning | At intent (nothing charged) | At confirm |
+| --- | --- | --- | --- |
+| 422 `INVALID_PAYMENT_ACCOUNT` | The account is not this gateway's. | Failed intent: the checkout moves on to the next provider. | Unclear outcome: the attempt is held, the page checks the quiz result, and the checkout takes no other payment unless the check finds the sale. |
+| 409 `PAYMENT_ACCOUNT_INACTIVE` | The account was turned off since the page loaded. | Same as above. | Same as above. BridgerPay stops polling at once (a plain 409 still means "processing"). |
+| 422, no code, "Payment provider not supported on this route" | Unknown slug. | Failed intent. | Rejected. |
+
+These routes have no shared version and keep their own path: the cross sale (`/payment/cross-sale/payments/confirm`), the quiz-result check (`/questions/results`), BridgerPay BLOX (`/payment/bridgerpay/first-sale/payments/charge-token`) and Evervault 3D Secure (`/payment/first-sale/payments/3ds-session`).
+
+> **Release warning.** The shared routes exist only on the Nexus branch `feature/evervault-bridgerpay-integration` (added 2026-11-03, IQTEST-1753). They are not on `main` or in any tag yet (the latest is v3.0.70). An API environment still on `main` answers 404 on them: the plugin then skips every provider without an error, and the page shows no payment method. The plugin has no fallback to the old routes, so point a site only at an API that runs this branch (staging did on 2026-12-01), and release that Nexus version before production uses the plugin.
 
 ## 3. Install on each site
 
@@ -459,9 +477,9 @@ render    shortcode → quiz result (Core plugin get_results) → provider lists
 browser   provider 1 of the sequence mounts (and PayPal on its own)
  intent   POST /wp-json/cellon-payment/v1/checkouts/{token}/providers/{slug}/intent
           server: lock, provider listed for this quiz result, unclear earlier attempt settled first,
-          body = server-side context + allow-listed provider fields → API intent route
+          body = server-side context + allow-listed provider fields → API POST /payment/first-sale/payments/initiate
  pay      the customer pays in the provider's SDK (Stripe, Solidgate form, PayPal approval, BridgerPay)
- confirm  POST …/providers/{slug}/confirm  → API confirm route (PayPal: API captures) → paid
+ confirm  POST …/providers/{slug}/confirm  → API POST /payment/first-sale/payments/confirm (PayPal: API captures) → paid
           → events, email (POST …/email → PUT /customer/update-customer-email), redirect to the API's redirect_page
  fail     next provider mounts in place (1 → 2 → 3), after 1.5 s
  unclear  never switch; POST …/status asks the API whether the sale was recorded
@@ -489,9 +507,9 @@ browser   provider 1 of the sequence mounts (and PayPal on its own)
 | `cellon_payment_collection_fire_ab_event` | filter | Fire `ab_testing_main_total`. |
 | `cellon_payment_collection_provider_config` | action | Inspect or extend the provider lists. |
 | `cellon_payment_collection_providers` | filter | Add or replace provider handlers (README "Adding a gateway"). |
-| `cellon_payment_collection_payment_api` | filter | Swap the API adapter (future common payment API). |
-| `cellon_payment_collection_current_routes` / `_common_routes` | filter | Route maps (the current map is built from each provider's `api_routes()`). |
-| `cellon_payment_collection_enabled_providers`, `_legacy_guards`, `_api_adapter`, `_api_timeout` | filter | Code-level switches (§2). The API URL, secret and headers have no hook here: they are the Core plugin's. |
+| `cellon_payment_collection_payment_api` | filter | Swap the API adapter (a future API version). |
+| `cellon_payment_collection_api_routes` | filter | The route map (`initiate`, `confirm`, `three_ds_session`, `cross_sale`, `quiz_result`). A provider's own step with no shared route (BridgerPay `charge_token`) comes from its `api_routes()`. |
+| `cellon_payment_collection_enabled_providers`, `_legacy_guards`, `_api_timeout` | filter | Code-level switches (§2). The API URL, secret and headers have no hook here: they are the Core plugin's. |
 | `cellon_payment_collection_api_headers` | filter | Headers of one API call (server only). |
 | `cellon_payment_collection_is_paid`, `_unknown_grace_seconds`, `_max_intents` | filter | Status check, wait after an unclear outcome (90 s), intents per checkout (25). |
 | `cellon_payment_collection_paypal_return_hosts`, `_same_origin` | filter | PayPal return hosts, REST origin check. |

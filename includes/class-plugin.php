@@ -8,7 +8,6 @@
 namespace Cellon\PaymentCollection;
 
 use Cellon\PaymentCollection\Api\Common_Payment_Api;
-use Cellon\PaymentCollection\Api\Current_Payment_Api;
 use Cellon\PaymentCollection\Api\Customer_Api;
 use Cellon\PaymentCollection\Api\Http_Transport;
 use Cellon\PaymentCollection\Api\Payment_Api;
@@ -82,13 +81,13 @@ final class Plugin {
 	}
 
 	/**
-	 * The API adapter. A future API version plugs in here without touching shortcode, REST or providers:
+	 * The API: the Nexus shared first-sale routes (Common_Payment_Api), always. A future API version plugs in here
+	 * without touching shortcode, REST or providers:
 	 *
 	 *   add_filter( 'cellon_payment_collection_payment_api', fn( $api, $http ) => new My_V2_Payment_Api( $http ), 10, 2 );
 	 */
 	private function make_api( Http_Transport $http ): Payment_Api {
-		$routes = $this->providers->api_routes();
-		$api    = Config::api_adapter() === Config::API_COMMON ? new Common_Payment_Api( $http, $routes ) : new Current_Payment_Api( $http, $routes );
+		$api = new Common_Payment_Api( $http, $this->providers->api_routes() );
 
 		$filtered = apply_filters( 'cellon_payment_collection_payment_api', $api, $http );
 		return $filtered instanceof Payment_Api ? $filtered : $api;
