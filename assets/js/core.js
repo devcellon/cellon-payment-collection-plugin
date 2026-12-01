@@ -26,8 +26,6 @@
  *     intentOnClick: false,           // true: the provider's own button creates the intent when the buyer clicks it
  *                                     // (PayPal createOrder). An intent the API refuses then is a failed payment, not
  *                                     // a gateway that could not load: the button stays for another try
- *     verifyUntilKnown: false,        // true: after an unclear outcome the server is asked again every few seconds
- *                                     // until it knows (a payment the API may still be running, Evervault)
  *     processingNotice: true,         // the page shows its green "Processing your payment…" notice on Pay
  *     walletClass: "",                // class on the page's wallet container while this gateway is active
  *     analytics: { referenceKey: "" },// dataLayer first_sale_fronted gets { [referenceKey]: reference }
@@ -63,7 +61,6 @@
         emailAtIntent: false,
         remountOnRetry: false,
         intentOnClick: false,
-        verifyUntilKnown: false,
         processingNotice: true,
         walletClass: "",
         analytics: null,

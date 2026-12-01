@@ -47,8 +47,7 @@
 
 .cpc-actions { margin-top: 30px; overflow: hidden; }
 .cpc-pay:disabled, .cpc-cross-sale button:disabled { opacity: .55; cursor: default; }
-.cpc-verify { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-.cpc-verify button, .cpc-skip { padding: 10px 14px; border: 1px solid #d6dee2; border-radius: 10px; background: #fff; cursor: pointer; }
+.cpc-skip { padding: 10px 14px; border: 1px solid #d6dee2; border-radius: 10px; background: #fff; cursor: pointer; }
 
 .cpc-cross-sale { display: grid; gap: 12px; justify-items: stretch; }
 .cpc-cross-sale .cpc-notice { padding: 11px 13px; border-radius: 8px; background: #fff4e0; color: #7a4a00; font-size: 14px; }

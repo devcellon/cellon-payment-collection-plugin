@@ -98,6 +98,9 @@ class Stripe_Provider extends Abstract_Provider {
 		}
 
 		$express = [
+			// The wallet's sheet asks for the payer's email (as the themes' stripe_new.js did). Stripe keeps it on the
+			// payment method; the plugin never sends it to the Cellon API (Nexus reads it from Stripe later)
+			'emailRequired'  => true,
 			'buttonHeight'   => $site === 'iqpro' ? 50 : 55,
 			'paymentMethods' => [ 'applePay' => 'always', 'googlePay' => 'always', 'link' => 'never', 'amazonPay' => 'never', 'paypal' => 'never' ],
 			'layout'         => $site === 'wwiqtest' ? [ 'maxColumns' => 1, 'maxRows' => 2 ] : [ 'maxColumns' => 2, 'maxRows' => 0, 'overflow' => 'never' ],

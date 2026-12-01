@@ -60,7 +60,7 @@ Required behaviour:
 4. Vault for later charges (subscriptions / cross sale): the themes request `store_in_vault: ON_SUCCESS`. Create-order (P2) must set it when the site needs it, and the vault id is read from the capture.
 5. Decline (`INSTRUMENT_DECLINED`, …) → 4xx with a message; success → the usual confirm data (`redirect_page`, `first_sale_usd_price`, `cross_sale_usd_price`).
 
-Until P1 is live on a site, the effect is: the customer approves in PayPal, the confirm fails, nothing is captured (an approved but uncaptured order moves no money), and the plugin shows "checking", then lets the customer pay again. Keep PayPal unchecked in Settings on a site until P1 is deployed for it.
+Until P1 is live on a site, the effect is: the customer approves in PayPal, the confirm fails, nothing is captured (an approved but uncaptured order moves no money), and the plugin shows "checking", then reloads the page so the customer can pay again. Keep PayPal unchecked in Settings on a site until P1 is deployed for it.
 
 ### P2. Create order: Ready (route exists), please confirm fields
 
@@ -148,9 +148,12 @@ Requests to the backend:
     "eci": "05",
     "payment_data_type": "3DSecure",
     "brand": "visa",
-    "last_four": "4242"
+    "last_four": "4242",
+    "email": "payer@example.com"
   }
   ```
+
+  **`email`** (optional): the payer's email from the wallet's sheet. Google Pay asks for it (`emailRequired`), Apple Pay too (`requestPayerDetails: ["email"]`), as the themes' Stripe wallets did. Keep it on the gateway side only, with this payment (the processor's customer or receipt email), where the Nexus cron collects it about 20 minutes later. Do **not** update the Cellon customer with it at payment time: the plugin calls no `update-customer-email` for a wallet payment. It is absent when the sheet gave no valid address.
 
   Apple Pay and Google Pay `CRYPTOGRAM_3DS` give `network_token` + `cryptogram` (charge as a network-token payment with that cryptogram, no CVC). Google Pay `PAN_ONLY` gives `"card": { "number": "ev:…", "exp_month", "exp_year" }` instead (no CVC). Same answers as the card (200 / 402 / 504). Wallet payments get no 3DS step from the page (E3 is the card form's). Evervault's Google Pay guide recommends 3DS for a `PAN_ONLY` card. If the API wants that, `3ds-session` would have to accept `wallet` too; tell us and the page will run the same three steps for it.
 

@@ -703,7 +703,7 @@ final class Payment_Orchestrator {
 			409,
 			'verify_pending',
 			__( 'We are checking the status of your last payment. Please do not pay again yet.', 'cellon-payment-collection' ),
-			[ 'retry_after' => $this->grace() ]
+			[ 'retry_after' => self::grace() ]
 		);
 	}
 
@@ -717,10 +717,11 @@ final class Payment_Orchestrator {
 		if ( in_array( $attempt['status'], [ 'rejected', 'charged' ], true ) ) {
 			return true;
 		}
-		return time() - (int) $attempt['updated'] >= $this->grace();
+		return time() - (int) $attempt['updated'] >= self::grace();
 	}
 
-	private function grace(): int {
+	/** Seconds after an unclear outcome before the status check may answer "not paid" (the checkout page reloads then). */
+	public static function grace(): int {
 		return max( 0, (int) apply_filters( 'cellon_payment_collection_unknown_grace_seconds', 90 ) );
 	}
 

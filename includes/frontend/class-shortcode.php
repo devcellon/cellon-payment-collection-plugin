@@ -55,6 +55,7 @@ namespace Cellon\PaymentCollection\Frontend;
 
 use Cellon\PaymentCollection\Checkout\Checkout_Context;
 use Cellon\PaymentCollection\Checkout\Context_Resolver;
+use Cellon\PaymentCollection\Checkout\Payment_Orchestrator;
 use Cellon\PaymentCollection\Checkout\Provider_Config;
 use Cellon\PaymentCollection\Checkout\Session_Store;
 use Cellon\PaymentCollection\Config;
@@ -280,6 +281,7 @@ final class Shortcode {
 				'switchDelayMs'      => max( 0, (int) $atts['switch_delay'] ),
 			],
 			'successUrl'   => $context->redirect_url( '' ),
+			'verifyMaxMs'  => self::verify_max_ms(),
 			'quizResultId' => (string) $context->quiz_result_id, // analytics keys (first_sale_fronted_<id>), as the themes use it
 			'site'         => [
 				'site'         => $profile['site'],
@@ -295,14 +297,13 @@ final class Shortcode {
 			'resume'       => $this->resume(),
 		];
 
-		$messages  = self::messages( $atts['locale'] );
 		$pay_class = $atts['pay_class'] !== '' ? $atts['pay_class'] : (string) $profile['pay_class'];
 		$price     = $atts['price'] === '1' ? $this->price_html( (string) $labels['price'], $context ) : '';
 
 		// Express row: wallets of the active card provider and the direct providers (PayPal)
 		$direct_html = '';
 		foreach ( array_values( $direct ) as $index => $entry ) {
-			$direct_html .= $this->box( 'direct', (string) $index, $messages, $pay_class, $labels['pay'], '', Provider_Config::for_browser( [ $entry ] ), $index === 0 ? $ids['direct'] : '' );
+			$direct_html .= $this->box( 'direct', (string) $index, $pay_class, $labels['pay'], '', Provider_Config::for_browser( [ $entry ] ), $index === 0 ? $ids['direct'] : '' );
 		}
 		// The plugin lays this row out itself (assets/css/checkout.css), whatever the theme's old
 		// #gpay_btn / #paypal-button-container rules say
@@ -321,7 +322,7 @@ final class Shortcode {
 
 		$chain_html = '';
 		if ( $chain ) {
-			$card = $email . $this->box( 'chain', '', $messages, $pay_class, $labels['pay'], $price );
+			$card = $email . $this->box( 'chain', '', $pay_class, $labels['pay'], $price );
 			$chain_html = $atts['card_reveal'] !== ''
 				? $this->card_reveal( $card, $atts, $ids['card'] )
 				// Hidden by checkout.js while the express row above shows nothing (no wallet, no PayPal)
@@ -340,11 +341,10 @@ final class Shortcode {
 	/**
 	 * One provider box. The notice goes to the shared #paymentResponse; the box keeps its own states.
 	 *
-	 * @param array<string,string>                $messages
 	 * @param string                              $price   Price markup next to the pay button (price_html()), '' for none.
 	 * @param array<int,array<string,mixed>>|null $details Direct box: its one provider.
 	 */
-	private function box( string $kind, string $index, array $messages, string $pay_class, string $pay_label, string $price, ?array $details = null, string $host_id = '' ): string {
+	private function box( string $kind, string $index, string $pay_class, string $pay_label, string $price, ?array $details = null, string $host_id = '' ): string {
 		$data = $details !== null ? ' data-cpc-details="' . esc_attr( (string) wp_json_encode( $details ) ) . '" data-provider="' . esc_attr( (string) $details[0]['payment_provider_slug'] ) . '"' : '';
 		$pay  = trim( 'cpc-pay cpc-pay--custom ' . $this->classes( $pay_class ) );
 
@@ -354,11 +354,15 @@ final class Shortcode {
 			. $price
 			. '<button type="button" class="' . esc_attr( $pay ) . '" hidden><span class="wpf_txt_normal cpc-pay__label">' . esc_html( $pay_label ) . '</span></button>'
 			. '</div>'
-			. '<div class="cpc-verify" hidden>'
-			. '<button type="button" class="cpc-verify-again">' . esc_html( $messages['verify_again'] ) . '</button>'
-			. '<button type="button" class="cpc-retry">' . esc_html( $messages['pay_again'] ) . '</button>'
-			. '</div>'
 			. '</div>';
+	}
+
+	/**
+	 * After an unclear payment the page asks the server until it knows, then reloads. The server answers "not paid"
+	 * only after the grace period, so the page waits that long plus a minute before it reloads without an answer.
+	 */
+	private static function verify_max_ms(): int {
+		return ( Payment_Orchestrator::grace() + 60 ) * 1000;
 	}
 
 	/**
@@ -437,6 +441,7 @@ final class Shortcode {
 		$config = [
 			'flow'         => 'cross-sale',
 			'rest'         => rest_url( Rest_Controller::NAMESPACE_V1 . '/checkouts/' . $token ),
+			'verifyMaxMs'  => self::verify_max_ms(),
 			'quizResultId' => '',
 			'site'         => [ 'preloader' => $profile['preloader'], 'labels' => $profile['labels'], 'events' => $profile['events'] ],
 		];
@@ -484,8 +489,6 @@ final class Shortcode {
 				'verify'       => __( 'We are checking the status of your payment. Please do not pay again.', 'cellon-payment-collection' ),
 				'unavailable'  => __( 'Payment is not available right now. Please try again in a few minutes.', 'cellon-payment-collection' ),
 				'failed'       => __( 'Your payment could not be completed. Please try again later or contact support.', 'cellon-payment-collection' ),
-				'verify_again' => __( 'Check again', 'cellon-payment-collection' ),
-				'pay_again'    => __( 'It was not charged: pay again', 'cellon-payment-collection' ),
 				'processing'   => __( 'Processing your payment… Please wait.', 'cellon-payment-collection' ),
 				'busy'         => __( 'A payment is being processed. Please wait.', 'cellon-payment-collection' ),
 				'expired'      => __( 'This checkout has expired. Please reload the page.', 'cellon-payment-collection' ),

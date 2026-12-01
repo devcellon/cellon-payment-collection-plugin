@@ -85,7 +85,6 @@ CellonPC.registerGateway({
     emailAtIntent: true,          // the intent keeps its email: remount when the page's email changes
     remountOnRetry: true,         // a declined intent cannot be paid again
     intentOnClick: false,         // PayPal: its button makes the order on click; a refused order keeps the button
-    verifyUntilKnown: false,      // Evervault: after an unclear outcome, ask the server until it knows
     processingNotice: false,      // the provider shows its own processing state
     walletClass: "solid_gpay",    // class on the page's wallet container while active
     analytics: null,              // e.g. { referenceKey: "payment_intent_id" } for first_sale_fronted
