@@ -109,7 +109,9 @@
     /**
      * The API records the sale only when BridgerPay reports it final: 409 (still processing, 3DS not done)
      * means ask again; 404 with a decline reason means nothing was charged; anything else after a payment is
-     * a confirm problem (money may have moved). `paid` = BridgerPay took the payment request.
+     * a confirm problem (money may have moved). `paid` = BridgerPay took the payment request. A 409 whose
+     * code says the account was refused (PAYMENT_ACCOUNT_INACTIVE) is not "processing": it stops at once and
+     * the page checks whether the sale was recorded, as for any confirm problem.
      */
     function pollConfirm(ctx, opts) {
         var deadline = Date.now() + opts.timeoutMs;
@@ -126,7 +128,7 @@
                 if (declined) return ctx.events.failed({ stage: "payment", code: "declined", message: message, raw: error });
                 // No order at BridgerPay after a widget error: the customer was not charged
                 if (missing && !opts.paid) return ctx.events.failed(assign({ raw: error }, opts.fallback));
-                var stillProcessing = status === 409 || (missing && ++notFound <= 3);
+                var stillProcessing = (status === 409 && !CP.accountRefused(error)) || (missing && ++notFound <= 3);
                 if (stillProcessing && Date.now() < deadline) {
                     return CP.wait(opts.pollMs).then(function () { if (opts.isLive()) return attempt(); });
                 }

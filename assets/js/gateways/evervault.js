@@ -72,8 +72,27 @@
     }
 
     /**
+     * The payer's email the sheet collected (Google Pay emailRequired, Apple Pay requestPayerDetails), wherever the
+     * component puts it: Google Pay's PaymentData has email, Apple Pay's contacts have emailAddress. "" = none.
+     */
+    function payerEmail(data) {
+        var places = [
+            data.email, data.emailAddress, data.payerEmail,
+            data.billingContact && data.billingContact.emailAddress,
+            data.shippingContact && data.shippingContact.emailAddress,
+            data.billingAddress && data.billingAddress.email,
+        ];
+        for (var i = 0; i < places.length; i++) {
+            var email = typeof places[i] === "string" ? places[i].trim() : "";
+            if (email && CP.EMAIL_RE.test(email)) return email;
+        }
+        return "";
+    }
+
+    /**
      * Evervault's Apple Pay / Google Pay payload → the server's wallet body. Apple Pay gives networkToken, Google Pay
      * token (both with an encrypted DPAN and a cryptogram); Google Pay PAN_ONLY gives the encrypted card instead.
+     * The payer's email goes with this payment only (gateway side); it never updates the Cellon customer.
      */
     function walletPayload(type, data) {
         if (!data) return null;
@@ -93,6 +112,8 @@
         if (data.paymentDataType) out.payment_data_type = String(data.paymentDataType);
         if (card.brand) out.brand = String(card.brand);
         if (card.lastFour) out.last_four = String(card.lastFour);
+        var email = payerEmail(data);
+        if (email) out.email = email;
         return out;
     }
 
@@ -345,8 +366,6 @@
         emailAtIntent: false,
         // The card stays in the form after a decline; the next Pay sends it again
         remountOnRetry: false,
-        // A lost answer: the API may still be running the processors, so the checkout asks until it knows
-        verifyUntilKnown: true,
         processingNotice: true,
     });
 })(window, document);

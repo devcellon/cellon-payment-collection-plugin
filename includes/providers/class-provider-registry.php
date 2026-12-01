@@ -80,7 +80,7 @@ final class Provider_Registry {
 	}
 
 	/**
-	 * Today's per-provider API routes of every registered provider.
+	 * Each registered provider's routes of steps with no shared first-sale route (BridgerPay charge_token).
 	 *
 	 * @return array<string,array<string,string>>
 	 */

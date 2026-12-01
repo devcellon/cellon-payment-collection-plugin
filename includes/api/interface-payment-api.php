@@ -4,10 +4,10 @@
  *
  * The orchestrator and the provider handlers build one canonical body per call (the provider's own
  * fields plus `payment_provider_slug` and `payment_provider_detail_id`). An implementation decides
- * which routes to call and how to shape the body for them. Today: Current_Payment_Api (per-gateway
- * routes). Next: Common_Payment_Api (one initiate / confirm route). A later API version is one more
- * class registered through the `cellon_payment_collection_payment_api` filter; the shortcode, the REST
- * endpoints and the provider handlers do not change.
+ * which routes to call and how to shape the body for them: Common_Payment_Api, the Nexus shared
+ * /payment/first-sale/payments/initiate | confirm routes for every gateway. A later API version is one
+ * more class registered through the `cellon_payment_collection_payment_api` filter; the shortcode, the
+ * REST endpoints and the provider handlers do not change.
  *
  * @package Cellon\PaymentCollection
  */

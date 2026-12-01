@@ -2,7 +2,7 @@
 /**
  * Shared body building and input validation for provider handlers, and the defaults of the browser /
  * site parts of the Provider contract (gateway file at assets/js/gateways/<slug>.js, no options,
- * "<slug>_payment" events, no collected email, no redirect return, no per-provider routes).
+ * "<slug>_payment" events, no collected email, no redirect return, no route of its own: the shared first-sale routes).
  *
  * @package Cellon\PaymentCollection
  */
@@ -163,7 +163,7 @@ abstract class Abstract_Provider implements Provider {
 	}
 
 	/**
-	 * An address typed on the page (not yet on the customer). Common API only; the current routes drop it.
+	 * An address typed on the page (not yet on the customer). Sent with intents only: no confirm accepts it.
 	 *
 	 * @param array<string,mixed> $input
 	 */

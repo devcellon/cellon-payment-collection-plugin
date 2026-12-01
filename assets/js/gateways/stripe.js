@@ -154,14 +154,15 @@
                 events.failed(failure("payment", last.decline_code || last.code || paymentIntent.status, last.message || "Payment failed", paymentIntent));
             }
 
-            // Billing country, the page's email (when Stripe does not collect it), Alipay mandate
-            function confirmParams() {
+            // Billing country, the page's email (when Stripe does not collect it), Alipay mandate. A wallet's sheet
+            // collected the payer's email itself (emailRequired): Stripe keeps that one, the page's never replaces it.
+            function confirmParams(wallet) {
                 var params = {
                     return_url: settings.returnUrl || window.location.href,
                     payment_method_data: { billing_details: { address: { country: settings.country || "US" } } },
                 };
                 var email = ctx.page.email();
-                if (!contact && CP.EMAIL_RE.test(email)) params.payment_method_data.billing_details.email = email;
+                if (!wallet && !contact && CP.EMAIL_RE.test(email)) params.payment_method_data.billing_details.email = email;
                 if (methods.indexOf("alipay") !== -1 && settings.customerIp) {
                     params.mandate_data = { customer_acceptance: { type: "online", online: { ip_address: settings.customerIp, user_agent: navigator.userAgent } } };
                 }
@@ -210,7 +211,7 @@
                         return stripe.confirmPayment(assign({
                             elements: group,
                             redirect: "if_required",
-                            confirmParams: confirmParams(),
+                            confirmParams: confirmParams(group === walletElements),
                         }, deferred ? { clientSecret: secret } : null)).then(function (result) {
                             return outcome(result.error, result.paymentIntent);
                         });

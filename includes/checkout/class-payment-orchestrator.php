@@ -13,6 +13,11 @@
  *     ends as paid. Not recorded and the outcome was unknown → the customer waits a grace period before
  *     paying again, so a late webhook or capture can land first.
  *   - Once paid, every later step answers "already paid" with the same redirect (idempotent).
+ *   - The API refuses the payment account (data.code INVALID_PAYMENT_ACCOUNT 422 / PAYMENT_ACCOUNT_INACTIVE 409)
+ *     before it runs the gateway. At an intent (or a one-call payment, or a 3DS session) nothing was charged: the
+ *     answer goes back as a failed intent and the browser moves on to the next provider. At a confirm the provider
+ *     may already hold the money and the API recorded nothing: the attempt is "held", the browser checks the quiz
+ *     result, and this checkout takes no other payment unless that check finds the sale.
  *
  * The browser core decides *which* provider to show next (its failover policy); this class decides
  * whether the server lets a step run. A provider whose payment the API runs in one call (One_Call_Provider,
@@ -39,6 +44,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class Payment_Orchestrator {
+
+	/** data.code of the shared first-sale routes when the account cannot be used (checked before the gateway runs). */
+	const ACCOUNT_REFUSED = [ 'INVALID_PAYMENT_ACCOUNT', 'PAYMENT_ACCOUNT_INACTIVE' ];
 
 	/** @var Payment_Api */
 	private $api;
@@ -123,7 +131,9 @@ final class Payment_Orchestrator {
 
 			$response = $this->api->create_intent( $slug, $body );
 			if ( ! $response->is_success() ) {
-				Logger::log( 'intent.failed', [ 'slug' => $slug, 'status' => $response->status, 'message' => $response->message ] );
+				// Nothing charged. An account the API refused (INVALID_PAYMENT_ACCOUNT / PAYMENT_ACCOUNT_INACTIVE)
+				// is a failed intent like any other: the browser moves on to the next provider.
+				Logger::log( 'intent.failed', [ 'slug' => $slug, 'status' => $response->status, 'code' => $response->code, 'message' => $response->message ] );
 				return $this->pass( $response );
 			}
 
@@ -483,6 +493,12 @@ final class Payment_Orchestrator {
 
 			if ( $response->is_outcome_unknown() ) {
 				$status = 'unknown';
+			} elseif ( self::account_refused( $response ) ) {
+				// The API refused the account before it read the payment. At a confirm the provider may already have
+				// taken the money (the customer paid in its form) and nothing was recorded: held, never released by
+				// time, so only a paid quiz result ends it and this checkout takes no other payment. The browser
+				// reads any confirm error as unclear and checks /status. A token charge never ran: rejected.
+				$status = $operation === 'confirm' ? 'held' : 'rejected';
 			} elseif ( $response->status === 409 ) {
 				$status = 'pending'; // e.g. BridgerPay still processing: the browser asks again
 			} else {
@@ -490,7 +506,7 @@ final class Payment_Orchestrator {
 			}
 			$session->set_status( $index, $status );
 			$this->store->save( $session );
-			Logger::log( 'confirm.failed', [ 'slug' => $slug, 'operation' => $operation, 'status' => $response->status, 'attempt' => $status, 'message' => $response->message ] );
+			Logger::log( 'confirm.failed', [ 'slug' => $slug, 'operation' => $operation, 'status' => $response->status, 'code' => $response->code, 'attempt' => $status, 'message' => $response->message ] );
 
 			return $this->pass( $response );
 		} finally {
@@ -703,24 +719,33 @@ final class Payment_Orchestrator {
 			409,
 			'verify_pending',
 			__( 'We are checking the status of your last payment. Please do not pay again yet.', 'cellon-payment-collection' ),
-			[ 'retry_after' => $this->grace() ]
+			[ 'retry_after' => self::grace() ]
 		);
 	}
 
 	/**
 	 * A not-recorded attempt may be released when the API gave a clear error (rejected) or the grace
-	 * period after an unknown outcome has passed.
+	 * period after an unknown outcome has passed. A held one (account refused at confirm) never is.
 	 *
 	 * @param array<string,mixed> $attempt
 	 */
 	private function may_release( array $attempt ): bool {
+		if ( $attempt['status'] === 'held' ) {
+			return false;
+		}
 		if ( in_array( $attempt['status'], [ 'rejected', 'charged' ], true ) ) {
 			return true;
 		}
-		return time() - (int) $attempt['updated'] >= $this->grace();
+		return time() - (int) $attempt['updated'] >= self::grace();
 	}
 
-	private function grace(): int {
+	/** The API refused the payment account (shared first-sale routes): read by data.code, never by status alone. */
+	private static function account_refused( Api_Response $response ): bool {
+		return $response->code !== null && in_array( strtoupper( $response->code ), self::ACCOUNT_REFUSED, true );
+	}
+
+	/** Seconds after an unclear outcome before the status check may answer "not paid" (the checkout page reloads then). */
+	public static function grace(): int {
 		return max( 0, (int) apply_filters( 'cellon_payment_collection_unknown_grace_seconds', 90 ) );
 	}
 

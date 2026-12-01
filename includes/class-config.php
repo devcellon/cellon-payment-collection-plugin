@@ -11,10 +11,12 @@
  *                             cellonnexus()->quiz->get_redirect_url() in Checkout_Context
  *   languages                 the template, through shortcode attributes (see Frontend\Shortcode)
  *
+ * API routes have no setting: every first-sale intent and confirm goes to the Nexus shared routes
+ * /payment/first-sale/payments/initiate | confirm (Api\Common_Payment_Api).
+ *
  * The few switches that are not Core settings are code-level only (wp-config.php constant or filter):
  *
- *   CELLON_PAYMENT_API_ADAPTER   current | common                     default current
- *   CELLON_PAYMENT_DEBUG         true writes payment steps to the PHP error log
+ *   CELLON_PAYMENT_DEBUG        true writes payment steps to the PHP error log
  *   CELLON_PAYMENT_FLOW_LOG      'paypal' (comma list, or true) writes every API call of that provider's
  *                                payments, up to the cross sale, with full bodies to one text file per quiz
  *                                wp-content/cellon-payment-logs/<provider>-flow-quiz-<id>.txt (Flow_Log)
@@ -34,12 +36,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class Config {
-
-	/** API adapter that talks to today's per-gateway routes. */
-	const API_CURRENT = 'current';
-
-	/** API adapter for the common first-sale API (one initiate / confirm route for every gateway). */
-	const API_COMMON = 'common';
 
 	/** A confirm can wait ~60 s on the API (BridgerPay, Vault). The Core plugin's 40 s is too short for it. */
 	const API_TIMEOUT = 65;
@@ -64,12 +60,6 @@ final class Config {
 	 */
 	public static function use_x_host( string $host ): void {
 		self::$x_host_override = $host !== '' ? $host : null;
-	}
-
-	public static function api_adapter(): string {
-		$adapter = defined( 'CELLON_PAYMENT_API_ADAPTER' ) ? (string) CELLON_PAYMENT_API_ADAPTER : self::API_CURRENT;
-		$adapter = (string) apply_filters( 'cellon_payment_collection_api_adapter', $adapter );
-		return in_array( $adapter, [ self::API_CURRENT, self::API_COMMON ], true ) ? $adapter : self::API_CURRENT;
 	}
 
 	/**

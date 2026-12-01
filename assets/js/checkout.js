@@ -206,7 +206,7 @@
                 reportedEmail = address || "";
                 var trimmed = reportedEmail.trim();
                 // The next gateway gets the same address: the page's field shows it filled in, and the next
-                // intent carries it as customer_email (common API: the session binds its card token to it)
+                // intent carries it as customer_email (the shared initiate binds the session's card token to it)
                 if (emailInput && (emailInput.value === "" || emailInput.value === copiedEmail)) {
                     emailInput.value = trimmed;
                     copiedEmail = trimmed;
@@ -369,10 +369,22 @@
             });
         }
 
+        /**
+         * An unclear payment the server then found not paid (or still could not tell after config.verifyMaxMs): the
+         * page reloads. A new checkout starts, and the Core plugin sends a customer whose sale the API recorded on
+         * to the next page.
+         */
+        function verifyEnded(paid) {
+            if (done) return;
+            done = true;
+            var event = emit(root, "verify-end", { paid: paid });
+            if (!event.defaultPrevented) window.location.reload();
+        }
+
         function mountBox(box, details, isDirect) {
             var gateways = CP.normalizeGateways(details);
             var el = function (name) { return box.querySelector(".cpc-" + name); };
-            var host = el("host"), pay = el("pay"), actions = el("actions"), verify = el("verify");
+            var host = el("host"), pay = el("pay"), actions = el("actions");
             var payText = pay ? pay.querySelector(".cpc-pay__label") : null;
             var payLabel = payText ? payText.textContent : "";
             var previous = { status: "idle", slug: "", notice: "" };
@@ -394,6 +406,8 @@
                 lastGatewayDecline: isDirect ? "retry" : policy.lastGatewayDecline,
                 switchDelayMs: policy.switchDelayMs,
                 verifyPayment: verifyPayment,
+                verifyMaxMs: config.verifyMaxMs,
+                onVerifyEnd: verifyEnded,
                 onSuccess: succeed,
                 onAttemptFailed: function (attempt) {
                     var stage = attempt && attempt.failure && attempt.failure.stage;
@@ -445,7 +459,6 @@
                 pay.disabled = state.status !== "ready";
                 if (payText) payText.textContent = state.status === "processing" ? (labels.processing || payLabel) : payLabel;
                 actions.hidden = pay.hidden;
-                verify.hidden = state.status !== "verify";
                 if (state.status === "failed" && isDirect) box.hidden = true;
 
                 previous = { status: state.status, slug: slug, notice: text || "" };
@@ -462,17 +475,6 @@
                     if (emailMode() === "page" && EMAIL_RE.test(typedEmail())) checkout.setOptions({ checkout: checkoutInput(typedEmail()) });
                 });
             }
-            el("retry").addEventListener("click", function () { checkout.retry(); });
-            el("verify-again").addEventListener("click", function () {
-                rest.status().then(function (data) {
-                    lastStatus = data;
-                    if (data && data.paid === true) {
-                        var state = checkout.getState();
-                        succeed({ gateway: state.active ? state.active.slug : null, accountId: null, data: data });
-                    }
-                }).catch(function () { /* the notice keeps saying "checking" */ });
-            });
-
             checkout.subscribe(render);
             render();
             checkout.attach(host);
@@ -567,16 +569,26 @@
                     go(data.redirect_url, { action: action, declined: true, data: data });
                     return;
                 }
-                // Unclear (network, timeout, another payment running): never resend; check the status first
+                // Unclear (network, timeout, another payment running): never resend; check the status first, then
+                // reload the page when it was not paid or still cannot be told (the Core plugin sends a paid one on)
                 if (!status || status === 409 || status >= 500) {
                     setBusy(true, "verify");
                     say(messages.verify);
+                    var until = Date.now() + (config.verifyMaxMs || 150000);
+                    var reload = function (paid) {
+                        var event = emit(root, "verify-end", { action: action, paid: paid });
+                        if (!event.defaultPrevented) window.location.reload();
+                    };
                     var check = function () {
                         post(config.rest + "/status", {}).then(function (state) {
                             if (state && state.paid === true) return go(state.redirect_url, { action: action, data: state });
-                            if (state && state.paid === false) { setBusy(false, "failed"); preloader(site, false); return say(messages.pay_again); }
+                            if (state && state.paid === false) return reload(false);
+                            if (Date.now() >= until) return reload(null);
                             setTimeout(check, 5000);
-                        }).catch(function () { setTimeout(check, 5000); });
+                        }).catch(function () {
+                            if (Date.now() >= until) return reload(null);
+                            setTimeout(check, 5000);
+                        });
                     };
                     setTimeout(check, 3000);
                     return;

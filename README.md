@@ -25,12 +25,14 @@ The plugin's one setting is its on/off switch: **Settings → Payment Collection
 
 Every payment call runs on the server. The browser talks only to this plugin's REST endpoints and to the providers' own SDKs. It never receives the Cellon API token or a provider secret, and never reports a payment result itself. The API confirms each payment, and for PayPal it captures the order.
 
+Every first-sale intent and confirm, for every gateway, goes to the Nexus shared routes `POST /payment/first-sale/payments/initiate` and `POST /payment/first-sale/payments/confirm`, with `payment_provider_slug` and `payment_provider_detail_id` in the body. There is no setting, and the old per-gateway first-sale routes are never called. Those routes exist only on the Nexus branch `feature/evervault-bridgerpay-integration` so far: an API without them shows no payment method ([INTEGRATION §2](docs/INTEGRATION.md), [contracts R](docs/BACKEND-CONTRACTS.md)).
+
 | Provider | Status |
 | --- | --- |
 | Stripe (Payment Element, Apple Pay / Google Pay) | Supported |
 | Solidgate (card form, wallets) | Supported |
 | PayPal (server-side create-order and confirm) | Supported. Needs the API to capture on every site: [contract P1](docs/BACKEND-CONTRACTS.md) |
-| BridgerPay (widget, BLOX) | Supported, on by default. Needs the API's BridgerPay routes; without them the sequence moves on. |
+| BridgerPay (widget, BLOX) | Supported, on by default. Needs the shared routes for BridgerPay and its BLOX charge-token route; without them the sequence moves on. |
 | Evervault (its own card form, Apple Pay and Google Pay; one API call runs the payment on the account's processors, no time limit) | Card: supported, on by default. Apple Pay / Google Pay: the button shows (the API sends the merchant id); paying with it waits for the API to accept the wallet body ([contract E2](docs/BACKEND-CONTRACTS.md)). The page takes the first sale only: the cross-sale and renewals are charged by the backend. 3D Secure (card form): built to the funnel contract v0.1 (3DS session → bank's window → charge); it pays without 3DS until the API's `3ds-session` route is deployed and switched on (E3). |
 | BlueSnap, Tranzila | Out of scope (not required now). Skipped if listed. |
 
@@ -47,8 +49,8 @@ rotated, and unsafe endpoints to retire.
 cellon-payment-collection.php        bootstrap
 includes/
   class-config.php                   server-only config, read from quiz-funnel-core: API URL, secret, x-host, client IP
-  api/                               Payment_Api interface + Current_Payment_Api (per-provider routes)
-                                     + Common_Payment_Api (initiate/confirm) + Http_Transport (POST / PUT)
+  api/                               Payment_Api interface + Common_Payment_Api (the shared first-sale initiate /
+                                     confirm, plus cross sale, quiz result, 3ds-session) + Http_Transport (POST / PUT)
                                      + Customer_Api (customer email update after the first sale)
   providers/                         one class per provider (Stripe, Solidgate, PayPal, BridgerPay, Evervault) + registry:
                                      field allow-lists, body building, intent ↔ confirm references, its API routes,
@@ -85,7 +87,6 @@ CellonPC.registerGateway({
     emailAtIntent: true,          // the intent keeps its email: remount when the page's email changes
     remountOnRetry: true,         // a declined intent cannot be paid again
     intentOnClick: false,         // PayPal: its button makes the order on click; a refused order keeps the button
-    verifyUntilKnown: false,      // Evervault: after an unclear outcome, ask the server until it knows
     processingNotice: false,      // the provider shows its own processing state
     walletClass: "solid_gpay",    // class on the page's wallet container while active
     analytics: null,              // e.g. { referenceKey: "payment_intent_id" } for first_sale_fronted
@@ -98,7 +99,7 @@ Any setting may be a function `(options, gateway)`, for settings that depend on 
 ### Adding a gateway
 
 1. **Browser:** `assets/js/gateways/<slug>.js` calling `CellonPC.registerGateway({ slug, mount, … })`. `mount(ctx)` gets `ctx.gateway`, `ctx.host`, `ctx.options` (from the PHP class), `ctx.checkout`, `ctx.api.intent / confirm / chargeToken / pay` (this plugin's REST endpoints; `pay` = a payment the API runs in one call), `ctx.events.ready / processing / succeeded / failed / cancelled / accountChanged` and `ctx.page.email / reportEmail`. Report a failure as `{ stage: "load" | "intent" | "payment" | "confirm", code, message }`; the sequence decides whether to move on.
-2. **Server:** `includes/providers/class-<slug>-provider.php` extending `Abstract_Provider`: `slug()`, `label()`, the field allow-lists, `intent_reference()` / `confirm_reference()`, and as needed `api_routes()` (today's per-gateway routes; none with the common API), `browser_options( $env )`, `site_events()`, `collected_email()`, `redirect_return()`. Register it in `Provider_Registry` (and `cellon-payment-collection.php`), or from outside through the `cellon_payment_collection_providers` filter with `script_url()` pointing at its browser file.
+2. **Server:** `includes/providers/class-<slug>-provider.php` extending `Abstract_Provider`: `slug()`, `label()`, the field allow-lists, `intent_reference()` / `confirm_reference()`, and as needed `api_routes()` (only a step with no shared first-sale route, such as BridgerPay's `charge_token`; intent and confirm always go to the shared routes), `browser_options( $env )`, `site_events()`, `collected_email()`, `redirect_return()`. Register it in `Provider_Registry` (and `cellon-payment-collection.php`), or from outside through the `cellon_payment_collection_providers` filter with `script_url()` pointing at its browser file.
 
 Nothing else changes: the provider is enabled by default, its script is enqueued, its options and events reach the page, and the REST endpoints accept it when the API lists it for the quiz result.
 

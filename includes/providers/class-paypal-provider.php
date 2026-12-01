@@ -3,12 +3,13 @@
  * PayPal Buttons, server-side order flow.
  *
  *   1. Browser → POST /checkouts/{token}/providers/paypal/intent (this plugin)
- *      → API POST /payment/paypal/first-sale/payments/create-order with quiz_result_id, email and
- *        validated return_url / cancel_url. The API creates the order with its PayPal credentials.
+ *      → API POST /payment/first-sale/payments/initiate (payment_provider_slug "paypal": PayPal's create-order)
+ *        with quiz_result_id, email and validated return_url / cancel_url. The API creates the order with its
+ *        PayPal credentials.
  *   2. The browser shows PayPal's approval with the returned order_id (client id from the API).
  *   3. Browser → POST /checkouts/{token}/providers/paypal/confirm with the order id only
- *      → API POST /payment/paypal/first-sale/payments/confirm. The API captures (or verifies the capture
- *        of) the order with PayPal and decides whether it is paid.
+ *      → API POST /payment/first-sale/payments/confirm (payment_provider_slug "paypal"). The API captures (or
+ *        verifies the capture of) the order with PayPal and decides whether it is paid.
  *
  * The browser never gets an OAuth token or app secret, never captures, and nothing it claims about
  * the result (payment_status, charge_id, payer ids) is forwarded. Both bodies carry the fields of the
@@ -78,13 +79,6 @@ class Paypal_Provider extends Abstract_Provider {
 			'paypal_customer_email' => '',
 			'payment_method_id'     => '',
 			'paypal_customer_id'    => '',
-		];
-	}
-
-	public function api_routes(): array {
-		return [
-			'intent'  => '/payment/paypal/first-sale/payments/create-order',
-			'confirm' => '/payment/paypal/first-sale/payments/confirm',
 		];
 	}
 

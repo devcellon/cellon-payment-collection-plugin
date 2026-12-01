@@ -214,8 +214,10 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 					'country'  => preg_match( '/^[A-Z]{2}$/', $country ) ? $country : 'US',
 				],
 				'locale'      => strlen( $language ) === 2 ? $language : 'en',
-				'applePay'    => [ 'type' => 'plain', 'style' => 'black', 'borderRadius' => 4, 'size' => $size ],
-				'googlePay'   => [ 'type' => 'plain', 'color' => 'black', 'borderRadius' => 4, 'size' => $size, 'allowedAuthMethods' => [ 'PAN_ONLY', 'CRYPTOGRAM_3DS' ] ],
+				// The sheet asks for the payer's email (as the themes' Stripe wallets did with emailRequired); it goes
+				// with the wallet payment only (wallet.email), never to the Cellon customer
+				'applePay'    => [ 'type' => 'plain', 'style' => 'black', 'borderRadius' => 4, 'size' => $size, 'requestPayerDetails' => [ 'email' ] ],
+				'googlePay'   => [ 'type' => 'plain', 'color' => 'black', 'borderRadius' => 4, 'size' => $size, 'allowedAuthMethods' => [ 'PAN_ONLY', 'CRYPTOGRAM_3DS' ], 'emailRequired' => true ],
 			];
 		}
 		return $options;
@@ -289,7 +291,7 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 	 *       Google Pay CRYPTOGRAM_3DS)
 	 *     | card: { number (ev:), exp_month, exp_year }                                                    (Google Pay
 	 *       PAN_ONLY: the card itself, no CVC)
-	 *     payment_data_type, brand, last_four (optional) }
+	 *     payment_data_type, brand, last_four, email (optional; the payer's email from the sheet) }
 	 *
 	 * @param mixed $value
 	 * @return array<string,mixed>|null
@@ -338,6 +340,14 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 		}
 		if ( isset( $value['last_four'] ) && is_scalar( $value['last_four'] ) && preg_match( '/^\d{4}$/', (string) $value['last_four'] ) ) {
 			$out['last_four'] = (string) $value['last_four'];
+		}
+		// The payer's email from the wallet's sheet: it goes with this payment to the gateway side only. It never
+		// updates the Cellon customer (no update-customer-email; Payment_Orchestrator::pay() collects no email).
+		if ( isset( $value['email'] ) && is_string( $value['email'] ) && strlen( $value['email'] ) <= 254 ) {
+			$email = sanitize_email( $value['email'] );
+			if ( is_email( $email ) ) {
+				$out['email'] = $email;
+			}
 		}
 		return $out;
 	}

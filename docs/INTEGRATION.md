@@ -77,7 +77,6 @@ The few switches that are not Core settings are code-only (`wp-config.php` or th
 
 ```php
 define( 'CELLON_PAYMENT_SITE', 'wwiqtest' );        // iqpro | wwiqtest | wwpersonality; default: detected from the host
-define( 'CELLON_PAYMENT_API_ADAPTER', 'common' );   // default 'current' (per-provider routes); 'common' = /payment/first-sale/payments/initiate|confirm
 define( 'CELLON_PAYMENT_DEBUG', true );             // payment steps to the PHP error log (no tokens, card data or emails); staging only
 
 // Only some providers (default: every registered provider; the API's list still decides per quiz result)
@@ -87,6 +86,25 @@ add_filter( 'cellon_payment_collection_legacy_guards', fn() => [ 'paypal_checkou
 ```
 
 `CELLON_PAYMENT_SITE` is needed only on hosts whose name contains none of `iqpro`, `wwiqtest`, `personality`.
+
+### API routes: always the shared first-sale routes
+
+Every first-sale intent and confirm goes to the Nexus shared routes, for every gateway (Stripe, PayPal, Solidgate, BridgerPay, Evervault). There is no setting, and the plugin never calls the old per-gateway first-sale routes (`/payment/<gateway>/create-payment-intent`, PayPal's `create-order`, `/payment/<gateway>/first-sale/payments/confirm`):
+
+- `POST /payment/first-sale/payments/initiate`
+- `POST /payment/first-sale/payments/confirm`
+
+The paths are relative to the Core plugin's API URL, which already ends in `/api/v1`. The body names the gateway in `payment_provider_slug` and the account in `payment_provider_detail_id` (a positive integer, or `null` for the site's generic account). Nexus checks the body against that gateway's schema; a key the schema does not list gets 422 `VALIDATION_ERROR`. It then checks the account:
+
+| Answer | Meaning | At intent (nothing charged) | At confirm |
+| --- | --- | --- | --- |
+| 422 `INVALID_PAYMENT_ACCOUNT` | The account is not this gateway's. | Failed intent: the checkout moves on to the next provider. | Unclear outcome: the attempt is held, the page checks the quiz result, and the checkout takes no other payment unless the check finds the sale. |
+| 409 `PAYMENT_ACCOUNT_INACTIVE` | The account was turned off since the page loaded. | Same as above. | Same as above. BridgerPay stops polling at once (a plain 409 still means "processing"). |
+| 422, no code, "Payment provider not supported on this route" | Unknown slug. | Failed intent. | Rejected. |
+
+These routes have no shared version and keep their own path: the cross sale (`/payment/cross-sale/payments/confirm`), the quiz-result check (`/questions/results`), BridgerPay BLOX (`/payment/bridgerpay/first-sale/payments/charge-token`) and Evervault 3D Secure (`/payment/first-sale/payments/3ds-session`).
+
+> **Release warning.** The shared routes exist only on the Nexus branch `feature/evervault-bridgerpay-integration` (added 2026-11-03, IQTEST-1753). They are not on `main` or in any tag yet (the latest is v3.0.70). An API environment still on `main` answers 404 on them: the plugin then skips every provider without an error, and the page shows no payment method. The plugin has no fallback to the old routes, so point a site only at an API that runs this branch (staging did on 2026-12-01), and release that Nexus version before production uses the plugin.
 
 ## 3. Install on each site
 
@@ -204,8 +222,8 @@ provider 1 ─ declined ─▶ provider 2 mounts in the same place ─ declined 
 - **Every provider once** (`max_switches` empty, the default): a failed provider is never mounted again. After the last one the checkout ends with "Your payment could not be completed" (`last_gateway="fail"`). `max_switches="1"` restores the old single fallback; `last_gateway="retry"` keeps the last provider's form for another card, after a decline ("Your payment was declined…") and after an API error on Pay ("Your payment could not be processed…").
 - **Silent or told:** a provider that fails while loading, before the customer pressed Pay, is skipped without a message. An intent made on Pay (Stripe, Evervault) that the API refuses is part of the customer's payment: the next provider mounts with "Your payment could not be processed. Please enter your card details again", never under a leftover "Processing…".
 - **The failed provider's message stays for 1.5 s** (`switch_delay`) before the next one mounts. This replaces the themes' "Do Not Honor → Solidgate" cookie and page reload.
-- **Exception: the outcome is unclear.** If the provider took the payment but the API did not answer, the chain never switches. The server checks with the API first, so a customer is never charged twice.
-- **Evervault** is one provider of the chain like the others. Its payment is one API call that tries the processors of the Evervault account (no time limit, [contract E](BACKEND-CONTRACTS.md)); its 402 is the decline after all of them, and `data.code` decides as above (`PAYMENT_HARD_DECLINED` / `PAYMENT_BLOCKED` stop, `PAYMENT_DECLINED_FUNDS` / `PAYMENT_3DS_FAILED` stay on the form, other declines move on). A 3D Secure session the API could not use (`THREE_DS_NOT_FINISHED`, `THREE_DS_SESSION_*`) is not a failure of the provider: nothing was charged, the form stays with "…Please press Pay again." and no switch is used. A lost answer or `PAYMENT_RESULT_UNKNOWN` keeps the customer on "We are checking…" while the page asks the server every 5 s until it knows.
+- **Exception: the outcome is unclear.** If the provider took the payment but the API did not answer, the chain never switches. The server checks with the API first, so a customer is never charged twice. The customer sees "We are checking the status of your payment. Please do not pay again." with no buttons while the page asks the server every 5 s. Paid: the next page. Not paid (the server says so only after the 90 s wait, `_unknown_grace_seconds`), or still unknown after that wait plus 60 s: the page reloads, so a new checkout starts (the Core plugin sends a customer whose sale the API recorded to the next page). The cross-sale offer does the same.
+- **Evervault** is one provider of the chain like the others. Its payment is one API call that tries the processors of the Evervault account (no time limit, [contract E](BACKEND-CONTRACTS.md)); its 402 is the decline after all of them, and `data.code` decides as above (`PAYMENT_HARD_DECLINED` / `PAYMENT_BLOCKED` stop, `PAYMENT_DECLINED_FUNDS` / `PAYMENT_3DS_FAILED` stay on the form, other declines move on). A 3D Secure session the API could not use (`THREE_DS_NOT_FINISHED`, `THREE_DS_SESSION_*`) is not a failure of the provider: nothing was charged, the form stays with "…Please press Pay again." and no switch is used. A lost answer or `PAYMENT_RESULT_UNKNOWN` is an unclear outcome as above ("We are checking…", then the next page or a reload).
 - **Direct providers (PayPal)** from `direct_payment_provider_details` sit next to the wallet button and load on their own; a PayPal failure does not affect the card chain. PayPal leaves the page only when it cannot load (no client id, not eligible). Once the buyer clicked it, a failure keeps the button for another try: an order the API refuses ("Your payment could not be completed…"), a declined payment, or a closed PayPal window. A card failure never removes PayPal, so the customer can always switch between another card and PayPal (with `card_reveal`, the express row is hidden while the card form is open; it comes back with the back link, and by itself as soon as a card payment fails).
 - **One payment at a time:** while one box processes, the others are locked, and the server refuses a second payment as well.
 
@@ -339,7 +357,7 @@ The theme's `.preload` overlay shows while a payment is recorded and before the 
 - **Stripe:**
   - Payment Element: wallets hidden inside it, country hidden, `tabs` layout on iqpro, card first.
   - Elements are created before the intent: `mode: payment` with the amount, `setupFutureUsage: off_session`. This needs the Stripe `public_key` in `payment_provider_details` and an amount. Without them (legacy `payment_gateways`), the intent is created when the form mounts.
-  - Apple Pay / Google Pay: Express Checkout in `#gpay_btn`, buttons 50 px on iqpro and 55 px on the others, with each site's layout.
+  - Apple Pay / Google Pay: Express Checkout in `#gpay_btn`, buttons 50 px on iqpro and 55 px on the others, with each site's layout. The sheet asks for the payer's email (`emailRequired`); Stripe keeps it on the payment method, and the page's email field never replaces it on a wallet payment. The plugin does not send it to the Cellon API: Nexus reads it from the gateway later (cron).
   - The theme font and colours.
 - **Solidgate:**
   - Form parameters and styles as in each site's `solidgate.js`: no cardholder field, CVV hidden, orange submit button.
@@ -350,7 +368,7 @@ The theme's `.preload` overlay shows while a payment is recorded and before the 
   - BLOX: the site font and the card placeholder.
 - **Evervault** (Evervault's own UI Components only, so any processor behind the Evervault account works unchanged):
   - Card form (`clean` theme) with the page's Pay button and email field; labels and placeholders in ja, ko and en (others English). Incomplete fields are marked by the form and are not a payment attempt.
-  - Apple Pay where the browser has it, else Google Pay: Evervault's button in the wallet slot (`#gpay_btn`), black, as tall as the PayPal button (55 px; iqpro 50 px). Needs HTTPS and the Evervault merchant (provider list `merchant_id`, which the API sends; the `cellon_payment_collection_evervault_merchant_id` filter overrides it); Apple Pay also a domain registered with that merchant. Without them only the card form shows. A one-off payment for the first sale: the cross-sale and renewals are charged later by the backend with the saved payment method.
+  - Apple Pay where the browser has it, else Google Pay: Evervault's button in the wallet slot (`#gpay_btn`), black, as tall as the PayPal button (55 px; iqpro 50 px). Needs HTTPS and the Evervault merchant (provider list `merchant_id`, which the API sends; the `cellon_payment_collection_evervault_merchant_id` filter overrides it); Apple Pay also a domain registered with that merchant. Without them only the card form shows. A one-off payment for the first sale: the cross-sale and renewals are charged later by the backend with the saved payment method. The sheet asks for the payer's email (Google Pay `emailRequired`, Apple Pay `requestPayerDetails`); it goes with the payment as `wallet.email` for the gateway side only, never to the Cellon customer (Nexus collects it later by cron).
   - No payment logic in the browser: Pay (or the wallet sheet) sends the encrypted card or wallet token once to `…/providers/evervault/pay`; WordPress makes the one API call ([contract E](BACKEND-CONTRACTS.md)).
   - 3D Secure (card form): each Pay first asks the API for a 3DS session (`…/providers/evervault/3ds-session`, nothing charged). When the bank asks, its window opens as Evervault's modal over the page, then the payment names the session. While the API's 3DS switch is off, or before the route is deployed, the payment goes on without a session ([contract E3](BACKEND-CONTRACTS.md)). The modal must show above the payment dialog: check it on any page that adds a full-screen overlay. Apple Pay / Google Pay pay without this step. Test with Evervault's 3DS sandbox cards: `4242 4242 4242 4242` opens the window. Only the cards on Evervault's 3DS test list give a known answer in its sandbox.
 
@@ -459,9 +477,9 @@ render    shortcode → quiz result (Core plugin get_results) → provider lists
 browser   provider 1 of the sequence mounts (and PayPal on its own)
  intent   POST /wp-json/cellon-payment/v1/checkouts/{token}/providers/{slug}/intent
           server: lock, provider listed for this quiz result, unclear earlier attempt settled first,
-          body = server-side context + allow-listed provider fields → API intent route
+          body = server-side context + allow-listed provider fields → API POST /payment/first-sale/payments/initiate
  pay      the customer pays in the provider's SDK (Stripe, Solidgate form, PayPal approval, BridgerPay)
- confirm  POST …/providers/{slug}/confirm  → API confirm route (PayPal: API captures) → paid
+ confirm  POST …/providers/{slug}/confirm  → API POST /payment/first-sale/payments/confirm (PayPal: API captures) → paid
           → events, email (POST …/email → PUT /customer/update-customer-email), redirect to the API's redirect_page
  fail     next provider mounts in place (1 → 2 → 3), after 1.5 s
  unclear  never switch; POST …/status asks the API whether the sale was recorded
@@ -489,9 +507,9 @@ browser   provider 1 of the sequence mounts (and PayPal on its own)
 | `cellon_payment_collection_fire_ab_event` | filter | Fire `ab_testing_main_total`. |
 | `cellon_payment_collection_provider_config` | action | Inspect or extend the provider lists. |
 | `cellon_payment_collection_providers` | filter | Add or replace provider handlers (README "Adding a gateway"). |
-| `cellon_payment_collection_payment_api` | filter | Swap the API adapter (future common payment API). |
-| `cellon_payment_collection_current_routes` / `_common_routes` | filter | Route maps (the current map is built from each provider's `api_routes()`). |
-| `cellon_payment_collection_enabled_providers`, `_legacy_guards`, `_api_adapter`, `_api_timeout` | filter | Code-level switches (§2). The API URL, secret and headers have no hook here: they are the Core plugin's. |
+| `cellon_payment_collection_payment_api` | filter | Swap the API adapter (a future API version). |
+| `cellon_payment_collection_api_routes` | filter | The route map (`initiate`, `confirm`, `three_ds_session`, `cross_sale`, `quiz_result`). A provider's own step with no shared route (BridgerPay `charge_token`) comes from its `api_routes()`. |
+| `cellon_payment_collection_enabled_providers`, `_legacy_guards`, `_api_timeout` | filter | Code-level switches (§2). The API URL, secret and headers have no hook here: they are the Core plugin's. |
 | `cellon_payment_collection_api_headers` | filter | Headers of one API call (server only). |
 | `cellon_payment_collection_is_paid`, `_unknown_grace_seconds`, `_max_intents` | filter | Status check, wait after an unclear outcome (90 s), intents per checkout (25). |
 | `cellon_payment_collection_paypal_return_hosts`, `_same_origin` | filter | PayPal return hosts, REST origin check. |

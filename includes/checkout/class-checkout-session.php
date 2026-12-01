@@ -8,6 +8,8 @@
  *   pending     the API says the provider has not finished (BridgerPay 409)
  *   unknown     confirm got no usable answer (timeout, 5xx): money may have moved
  *   rejected    the API answered the confirm with an error: probably not recorded, check before paying again
+ *   held        the API refused the payment account at confirm (INVALID_PAYMENT_ACCOUNT / PAYMENT_ACCOUNT_INACTIVE):
+ *               the provider may hold the money, nothing was recorded; only a paid quiz result resolves it
  *   charged     a card token charge was accepted (approved or 3DS); its confirm has not run yet
  *   failed      resolved as not paid
  *   succeeded   the API recorded the sale
@@ -24,7 +26,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class Checkout_Session {
 
 	/** Statuses that block a new attempt until the payment status was checked. */
-	const UNRESOLVED = [ 'confirming', 'pending', 'unknown', 'rejected', 'charged' ];
+	const UNRESOLVED = [ 'confirming', 'pending', 'unknown', 'rejected', 'held', 'charged' ];
 
 	/** @var string 64 hex characters */
 	public $token;

@@ -24,7 +24,7 @@ class Http_Transport {
 	const NO_LIMIT_FALLBACK = 3600;
 
 	/**
-	 * @param string              $path    Route relative to the base URL (…/api/v1), e.g. "/payment/stripe/create-payment-intent".
+	 * @param string              $path    Route relative to the base URL (…/api/v1), e.g. "/payment/first-sale/payments/initiate".
 	 * @param array<string,mixed> $body    JSON body.
 	 * @param int|null            $timeout Seconds to wait for the answer: null = the configured API timeout, 0 = no limit.
 	 */

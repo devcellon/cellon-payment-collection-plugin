@@ -6,8 +6,9 @@
  *     as a switch;
  *   - a declined payment moves to the next provider at most `maxDeclineSwitches` times (default 1); after
  *     that the customer stays on the current provider (`lastGatewayDecline` "retry") or the box ends ("fail");
- *   - an unclear outcome asks the server (`verifyPayment`) before anything else; a gateway with `verifyUntilKnown`
- *     (Evervault: the API may still be running its processors) asks again every `verifyPollMs` until it knows;
+ *   - an unclear outcome asks the server (`verifyPayment`) before anything else, every `verifyPollMs` until it knows
+ *     (the API may still be running the payment); not paid, or still unknown after `verifyMaxMs`, goes to
+ *     `onVerifyEnd` (the checkout page reloads);
  *   - a 3D Secure session the API could not use (decision "again": nothing charged, not a decline) keeps the same
  *     provider and asks the customer to press Pay again; it never counts as a switch;
  *   - a gateway with `intentOnClick` (PayPal) creates its intent when the buyer clicks its button: an intent the API
@@ -50,7 +51,10 @@
      *   readyTimeoutMs      a provider not ready by then failed to load (default 20000)
      *   emailRemountDelayMs (default 400)
      *   verifyPayment(attempt) → Promise<true | false | null>
-     *   verifyPollMs        verifyUntilKnown gateways: pause between two status checks (default 5000)
+     *   verifyPollMs        pause between two status checks after an unclear outcome (default 5000)
+     *   verifyMaxMs         stop asking after this long when the server still cannot tell (default 150000)
+     *   onVerifyEnd(paid, attempt)  paid false (not paid) or null (still unknown after verifyMaxMs); without it a
+     *                       payment that was not made mounts the same gateway again
      *   onSuccess(result), onAttemptFailed(attempt), onExhausted(attempts)
      */
     function Sequence(opts) {
@@ -365,11 +369,10 @@
             return this.stay(id, notice(failure.stage === "intent" ? "next_gateway" : CP.declineNotice(failure)));
         }
 
-        // verify
+        // verify: the customer has nothing to press; the server is asked every verifyPollMs until it knows
         this.set({ attempts: attempts, status: "verify", notice: notice("verify") });
         if (!this.opts.verifyPayment) return Promise.resolve();
-        // A gateway whose payment the API may still be running (verifyUntilKnown) asks again until the server knows
-        var untilKnown = !!this.capability("verifyUntilKnown");
+        var until = Date.now() + (this.opts.verifyMaxMs || 150000);
         var ask = function () {
             return self.opts.verifyPayment(attempt).catch(function () { return null; }).then(function (paid) {
                 if (id !== self.mountId || self.state.status !== "verify") return;
@@ -377,12 +380,13 @@
                     var result = { gateway: failure.gateway, accountId: attempt.accountId, data: null };
                     self.set({ status: "succeeded", result: result, notice: null });
                     if (self.opts.onSuccess) self.opts.onSuccess(result);
-                } else if (paid === false) {
-                    // Not paid: try again on the same gateway, never silently on another one
-                    return self.mount(activeIndex, notice("retry_same"));
-                } else if (untilKnown) {
-                    return CP.wait(self.opts.verifyPollMs || 5000).then(ask);
+                    return;
                 }
+                if (paid !== false && Date.now() < until) return CP.wait(self.opts.verifyPollMs || 5000).then(ask);
+                // Not paid, or still unknown after verifyMaxMs: the page takes over (it reloads); without that hook a
+                // payment that was not made mounts the same gateway again, never silently another one
+                if (self.opts.onVerifyEnd) return self.opts.onVerifyEnd(paid === false ? false : null, attempt);
+                if (paid === false) return self.mount(activeIndex, notice("retry_same"));
             });
         };
         return ask();
