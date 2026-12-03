@@ -232,6 +232,15 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 				// with the payment as customer_email (an address typed on the page wins)
 				'applePay'    => [ 'type' => 'plain', 'style' => 'black', 'borderRadius' => 4, 'size' => $size, 'requestPayerDetails' => [ 'email' ] ],
 				'googlePay'   => [ 'type' => 'plain', 'color' => 'black', 'borderRadius' => 4, 'size' => $size, 'allowedAuthMethods' => [ 'PAN_ONLY', 'CRYPTOGRAM_3DS' ], 'emailRequired' => true ],
+				/**
+				 * Apple Pay next to Google Pay in browsers without their own Apple Pay (Chrome, Edge, Firefox on a
+				 * computer): Apple's script shows a QR code and the customer pays on their iPhone. Safari and iPhone
+				 * browsers always get Apple Pay; Android never shows it (Apple's script says unsupported there).
+				 *
+				 * @param bool  $enabled Default true.
+				 * @param array $env
+				 */
+				'applePayOtherBrowsers' => (bool) apply_filters( 'cellon_payment_collection_evervault_apple_pay_other_browsers', true, $env ),
 			];
 		}
 		return $options;
