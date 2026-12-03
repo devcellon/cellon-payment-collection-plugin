@@ -242,6 +242,18 @@
                 busy = false;
             }
 
+            /**
+             * The address in the page's email field at this Pay press (the field shows while the funnel has no real
+             * email). ctx.checkout is the copy this mount got, before the customer typed (checkout.js hands the typed
+             * address to the sequence only for the next mount), and core.js startBody sends its customerEmail as
+             * customer_email with the 3DS session and the payment. So it is refreshed here, at every Pay: the card
+             * form's, Google Pay's card branch and the wallet token alike (the typed address wins over a sheet's).
+             */
+            function takeTypedEmail() {
+                var typed = ctx.page && typeof ctx.page.email === "function" ? String(ctx.page.email() || "").trim() : "";
+                if (typed && CP.EMAIL_RE.test(typed) && ctx.checkout) ctx.checkout.customerEmail = typed;
+            }
+
             /* --------------------------------------------------------------- card form */
 
             var themes = (evervault.ui && evervault.ui.themes) || {};
@@ -276,6 +288,7 @@
                 }
                 busy = true;
                 events.processing();
+                takeTypedEmail();
                 // The Pay button stays disabled from the 3DS session until the payment's answer
                 return payCard({ card: card }).then(settle).then(release, release);
             }
@@ -357,6 +370,7 @@
                             }
                             busy = true;
                             events.processing();
+                            takeTypedEmail();
                             if (payment.branch === "card") {
                                 // Google Pay's card branch: the bank's 3DS window cannot open while the sheet shows (the
                                 // payment would hang), so the sheet closes now and the card is paid on the page like the

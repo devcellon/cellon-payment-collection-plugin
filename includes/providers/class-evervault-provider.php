@@ -17,8 +17,10 @@
  *   data.decline_code; PAYMENT_3DS_FAILED: the bank did not confirm)   409 / 422 THREE_DS_*: the 3DS session cannot be
  *   used, start again   504 = outcome unknown (PAYMENT_RESULT_UNKNOWN: never pay again before it is checked)
  * The API tries the account's processors in turn, so the call has no time limit by default (pay_timeout()).
- * Wallet bodies: "Google Pay through Evervault: funnel integration guide" v0.1 (BACKEND-CONTRACTS.md E2). The payer's
- * email from a wallet's sheet comes as customer_email (Abstract_Provider::customer_email()); wallet has no email key.
+ * Wallet bodies: "Google Pay through Evervault: funnel integration guide" v0.1 (BACKEND-CONTRACTS.md E2).
+ * customer_email (Abstract_Provider::customer_email(); with the 3DS session and the payment alike): the address typed
+ * in the page's email field at Pay, for the card form and the wallets, else the email from a wallet's sheet; none when
+ * it equals `email` (the funnel already has it). wallet has no email key.
  *
  * 3D Secure (Three_Ds_Provider, BACKEND-CONTRACTS.md E3), for a card (the card form's, or Google Pay's card branch):
  * before the payment the browser asks for a 3DS session (POST /payment/first-sale/payments/3ds-session, same body).
