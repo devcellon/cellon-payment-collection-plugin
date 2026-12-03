@@ -56,13 +56,6 @@ class Stripe_Provider extends Abstract_Provider {
 		return isset( $input['payment_intent_id'] ) && is_string( $input['payment_intent_id'] ) ? $input['payment_intent_id'] : null;
 	}
 
-	public function api_routes(): array {
-		return [
-			'intent'  => '/payment/stripe/create-payment-intent',
-			'confirm' => '/payment/stripe/first-sale/payments/confirm',
-		];
-	}
-
 	/** Back from a 3DS / Alipay page: ?payment_intent=pi_…&redirect_status=… */
 	public function redirect_return( array $query ): ?array {
 		$pi     = isset( $query['payment_intent'] ) ? sanitize_text_field( wp_unslash( (string) $query['payment_intent'] ) ) : '';
@@ -98,9 +91,13 @@ class Stripe_Provider extends Abstract_Provider {
 		}
 
 		$express = [
+			// The wallet's sheet asks for the payer's email (as the themes' stripe_new.js did). Stripe keeps it on the
+			// payment method; the plugin never sends it to the Cellon API (Nexus reads it from Stripe later)
+			'emailRequired'  => true,
 			'buttonHeight'   => $site === 'iqpro' ? 50 : 55,
 			'paymentMethods' => [ 'applePay' => 'always', 'googlePay' => 'always', 'link' => 'never', 'amazonPay' => 'never', 'paypal' => 'never' ],
-			'layout'         => $site === 'wwiqtest' ? [ 'maxColumns' => 1, 'maxRows' => 2 ] : [ 'maxColumns' => 2, 'maxRows' => 0, 'overflow' => 'never' ],
+			// One wallet per row: Apple Pay and Google Pay each take the slot's full width
+			'layout'         => $site === 'wwiqtest' ? [ 'maxColumns' => 1, 'maxRows' => 2 ] : [ 'maxColumns' => 1, 'maxRows' => 0, 'overflow' => 'never' ],
 		];
 		if ( $site === 'wwpersonality' ) {
 			$express['business'] = [ 'name' => ' ' ];

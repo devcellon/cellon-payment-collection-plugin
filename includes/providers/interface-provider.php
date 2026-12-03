@@ -8,7 +8,7 @@
  *   - how to tie a confirm to the intent this checkout created;
  *   - its browser gateway file (assets/js/gateways/<slug>.js), the options that file gets for this site and
  *     page, and the analytics event names per site;
- *   - its per-gateway API routes (today's API), an email its own form collected, and how a redirect back
+ *   - API routes of its steps that have no shared first-sale route, an email its own form collected, and how a redirect back
  *     from the provider (3DS, Alipay) is recognised.
  *
  * Nothing else in the plugin names a provider. Add a provider: one class here (extend Abstract_Provider),
@@ -28,7 +28,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 interface Provider {
 
-	/** API slug, lower case, as in `payment_provider_slug` (stripe, paypal, solidgate, bridgerpay). */
+	/** API slug, lower case, as in `payment_provider_slug` (stripe, paypal, solidgate, bridgerpay, evervault). */
 	public function slug(): string;
 
 	public function label(): string;
@@ -140,8 +140,9 @@ interface Provider {
 	public function redirect_return( array $query ): ?array;
 
 	/**
-	 * Today's per-provider API routes, relative to the API base URL: intent, confirm, charge_token.
-	 * Empty when the provider uses only the common first-sale API.
+	 * Routes of this provider's steps that have no shared first-sale route, relative to the API base URL. Intent,
+	 * confirm and one-call payments always go to the shared /payment/first-sale/payments/initiate | confirm, so
+	 * only charge_token can be listed (BridgerPay BLOX). Empty for most providers.
 	 *
 	 * @return array<string,string>
 	 */

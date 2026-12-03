@@ -97,21 +97,19 @@
         };
     }
 
-    /* Core plugin's submit_email (dummy-email A/B test), with the themes' cookie / Chargeblast / GTM events. */
-    function submitCollectedEmail(site, quizResultId, email) {
-        if (!email || !EMAIL_RE.test(email) || !site.emailNonce) return Promise.resolve();
+    /* Dummy-email checkouts, after the first sale: this plugin's POST …/checkouts/<token>/email saves the address
+     * on the customer (PUT /customer/update-customer-email, as the Core plugin's submit_email did), with the
+     * themes' cookie / Chargeblast before the call and the GTM / analytics events once it is saved. */
+    function submitCollectedEmail(site, client, email) {
+        if (!email || !EMAIL_RE.test(email) || !client) return Promise.resolve();
         document.cookie = "user_email=" + encodeURIComponent(email) + "; expires=" + new Date(Date.now() + 2 * 60 * 60 * 1000).toUTCString() + "; path=/";
         if (site.events && site.events.chargeblast && typeof window.Chargeblast !== "undefined") {
             try { window.Chargeblast.identify(email); } catch (e) { /* ignore */ }
         }
-        var body = new URLSearchParams({ action: "submit_email", email: email, quiz_data_id: quizResultId, email_info_frm_nonce: site.emailNonce });
-        var request = fetch(site.ajaxUrl, { method: "POST", credentials: "same-origin", body: body })
-            .then(function (response) { return response.json(); })
-            .then(function (json) {
-                if (json && json.success === true) {
-                    push("autoEvent", { eventCategory: "funnel", eventAction: "email_insert", type: { email: email } });
-                    try { if (window.analytics) window.analytics.track("email_submitted", {}, "click"); } catch (e) { /* ignore */ }
-                }
+        var request = client.post("/email", { email: email })
+            .then(function () {
+                push("autoEvent", { eventCategory: "funnel", eventAction: "email_insert", type: { email: email } });
+                try { if (window.analytics) window.analytics.track("email_submitted", {}, "click"); } catch (e) { /* ignore */ }
             })
             .catch(function () { /* the payment is recorded; the email update is best effort, as before */ });
         // Do not hold the redirect longer than 2.5 s
@@ -208,7 +206,7 @@
                 reportedEmail = address || "";
                 var trimmed = reportedEmail.trim();
                 // The next gateway gets the same address: the page's field shows it filled in, and the next
-                // intent carries it as customer_email (common API: the session binds its card token to it)
+                // intent carries it as customer_email (the shared initiate binds the session's card token to it)
                 if (emailInput && (emailInput.value === "" || emailInput.value === copiedEmail)) {
                     emailInput.value = trimmed;
                     copiedEmail = trimmed;
@@ -223,9 +221,34 @@
             var input = {
                 currency: config.checkout && config.checkout.currency ? config.checkout.currency : undefined,
                 amount: config.checkout && config.checkout.amount ? Number(config.checkout.amount) : undefined,
+                priceCategory: priceCategory,
             };
             if (customerEmail) input.customerEmail = customerEmail;
             return input;
+        }
+
+        /**
+         * The plan the buyer picked on a multi-plan page, read when an intent starts: the page's
+         * ab_testing_price_category field (wwiqtest quiz-checkout-v3: hidden #plan_type_field, '' for the
+         * trial plan, a price_list category such as "regular" otherwise; a radio group works too).
+         * null when the page has no such field: the server then keeps the plan the checkout was rendered with.
+         */
+        function priceCategory() {
+            var fields;
+            try {
+                fields = document.querySelectorAll(config.priceCategoryField || 'input[name="ab_testing_price_category"]');
+            } catch (e) {
+                return null;
+            }
+            for (var i = 0; i < fields.length; i++) {
+                var field = fields[i];
+                if (field.type === "radio" || field.type === "checkbox") {
+                    if (field.checked) return String(field.value || "");
+                    continue;
+                }
+                return String(field.value || "");
+            }
+            return null;
         }
 
         function verifyPayment() {
@@ -256,15 +279,60 @@
         var wallets = ids.wallets ? document.getElementById(ids.wallets) : null;
         var line = root.querySelector(".cpc-line");
         var walletClass = "";
+
+        // card_reveal: the card form opens with its own button and closes with its back link; the express row
+        // hides while it is open, until a card payment fails: then PayPal and the wallets show again above the
+        // card form, so the customer can pay another way without finding the back link. Slides as the themes'
+        // checkout pages did when jQuery is there.
+        var reveal = root.querySelector(".cpc-reveal");
+        var card = root.querySelector(".cpc-card");
+        var cardOpen = false;
+        var cardFailed = false;
+        function slide(el, show) {
+            var $ = window.jQuery;
+            if ($ && $.fn && $.fn.slideDown) {
+                $(el).stop(true, true); // runs a pending slide's callback first
+                if (show) {
+                    el.hidden = false;
+                    $(el).hide().slideDown(300);
+                } else {
+                    $(el).slideUp(300, function () { el.hidden = true; });
+                }
+                return;
+            }
+            el.hidden = !show;
+            el.style.display = show ? "block" : "none"; // beats a theme rule that keeps #paymentFrm closed
+        }
+        function openCard(open) {
+            if (open === cardOpen) return;
+            cardOpen = open;
+            slide(card, open);
+            slide(reveal, !open);
+            syncLayout();
+        }
+        if (reveal && card) {
+            reveal.querySelector("button").addEventListener("click", function () { openCard(true); });
+            var back = card.querySelector(".cpc-back");
+            if (back) {
+                back.addEventListener("click", function () { openCard(false); });
+                back.addEventListener("keydown", function (event) {
+                    if (event.key !== "Enter" && event.key !== " ") return;
+                    event.preventDefault();
+                    openCard(false);
+                });
+            }
+        }
+
         function syncLayout() {
             var walletShown = !!(wallets && !wallets.hidden && wallets.children.length);
             var directShown = !!root.querySelector(".cpc-box--direct:not([hidden])");
             if (wallets) wallets.style.display = walletShown ? "" : "none";
             if (express) {
-                express.hidden = !walletShown && !directShown;
+                express.hidden = (cardOpen && !cardFailed) || (!walletShown && !directShown);
                 express.classList.toggle("cpc-express--single", !(walletShown && directShown));
             }
-            if (line) line.hidden = express ? express.hidden : true;
+            var chainBox = root.querySelector(".cpc-box--chain");
+            if (line) line.hidden = (express ? express.hidden : true) || !chainBox || chainBox.hidden;
 
             var state = activeOf(chainUnit());
             var mounted = !!state && SHOWN.indexOf(state.status) !== -1;
@@ -283,7 +351,8 @@
         }
         if (wallets && window.MutationObserver) new MutationObserver(syncLayout).observe(wallets, { childList: true, attributes: true, attributeFilter: ["hidden", "data-wallets"] });
 
-        function succeed(result) {
+        /** client: REST client of the checkout that was paid (a redirect return confirms on its own checkout). */
+        function succeed(result, client) {
             if (done) return;
             done = true;
             var data = (result && result.data) || {};
@@ -293,17 +362,29 @@
             say(data.message || labels.success, "success");
             preloader(site, true);
             var email = data.collected_email || (EMAIL_RE.test(typedEmail()) ? typedEmail() : "");
-            var next = site.collectEmail && email ? submitCollectedEmail(site, config.quizResultId, email) : Promise.resolve();
+            var next = site.collectEmail && email ? submitCollectedEmail(site, client || rest, email) : Promise.resolve();
             next.then(function () {
                 var event = emit(root, "success", result);
                 if (!event.defaultPrevented && url) window.location.href = url;
             });
         }
 
+        /**
+         * An unclear payment the server then found not paid (or still could not tell after config.verifyMaxMs): the
+         * page reloads. A new checkout starts, and the Core plugin sends a customer whose sale the API recorded on
+         * to the next page.
+         */
+        function verifyEnded(paid) {
+            if (done) return;
+            done = true;
+            var event = emit(root, "verify-end", { paid: paid });
+            if (!event.defaultPrevented) window.location.reload();
+        }
+
         function mountBox(box, details, isDirect) {
             var gateways = CP.normalizeGateways(details);
             var el = function (name) { return box.querySelector(".cpc-" + name); };
-            var host = el("host"), pay = el("pay"), actions = el("actions"), verify = el("verify");
+            var host = el("host"), pay = el("pay"), actions = el("actions");
             var payText = pay ? pay.querySelector(".cpc-pay__label") : null;
             var payLabel = payText ? payText.textContent : "";
             var previous = { status: "idle", slug: "", notice: "" };
@@ -325,6 +406,8 @@
                 lastGatewayDecline: isDirect ? "retry" : policy.lastGatewayDecline,
                 switchDelayMs: policy.switchDelayMs,
                 verifyPayment: verifyPayment,
+                verifyMaxMs: config.verifyMaxMs,
+                onVerifyEnd: verifyEnded,
                 onSuccess: succeed,
                 onAttemptFailed: function (attempt) {
                     var stage = attempt && attempt.failure && attempt.failure.stage;
@@ -340,6 +423,9 @@
                         if (!attempts.some(function (a) { return a.failure && a.failure.stage !== "load" && a.failure.stage !== "intent"; })) box.hidden = true;
                     } else {
                         say(paid ? messages.failed : messages.unavailable);
+                        // Every card gateway is used up: no empty card frame under "Or Pay with Card" (the
+                        // notice lives outside the box; wallets / PayPal above stay)
+                        box.hidden = true;
                     }
                     syncLayout();
                     emit(root, "exhausted", { box: isDirect ? "direct" : "chain", attempts: attempts });
@@ -354,6 +440,9 @@
 
                 var text = state.notice && state.notice.message;
                 if (text && text !== previous.notice) say(text, state.notice.decision === "verify" ? "success" : "error");
+                // A card payment the customer started failed (declined, could not be processed): show the other ways
+                // to pay again. Not while its outcome is being checked ("do not pay again")
+                if (!isDirect && text && state.notice.decision !== "verify") cardFailed = true;
                 if (!text && previous.notice && state.status === "ready") say("");
 
                 if (state.status === "processing" && previous.status !== "processing") {
@@ -370,7 +459,6 @@
                 pay.disabled = state.status !== "ready";
                 if (payText) payText.textContent = state.status === "processing" ? (labels.processing || payLabel) : payLabel;
                 actions.hidden = pay.hidden;
-                verify.hidden = state.status !== "verify";
                 if (state.status === "failed" && isDirect) box.hidden = true;
 
                 previous = { status: state.status, slug: slug, notice: text || "" };
@@ -387,17 +475,6 @@
                     if (emailMode() === "page" && EMAIL_RE.test(typedEmail())) checkout.setOptions({ checkout: checkoutInput(typedEmail()) });
                 });
             }
-            el("retry").addEventListener("click", function () { checkout.retry(); });
-            el("verify-again").addEventListener("click", function () {
-                rest.status().then(function (data) {
-                    lastStatus = data;
-                    if (data && data.paid === true) {
-                        var state = checkout.getState();
-                        succeed({ gateway: state.active ? state.active.slug : null, accountId: null, data: data });
-                    }
-                }).catch(function () { /* the notice keeps saying "checking" */ });
-            });
-
             checkout.subscribe(render);
             render();
             checkout.attach(host);
@@ -434,8 +511,9 @@
         if (resume && resume.rest && resume.status !== "failed" && resumeDef && resumeDef.resume) {
             say(messages.processing, "success");
             preloader(site, true);
-            CP.restClient(resume.rest).provider(resume.provider, "confirm", resumeDef.resume.body(resume.reference)).then(function (data) {
-                succeed({ gateway: resume.provider, accountId: null, data: data });
+            var resumeClient = CP.restClient(resume.rest);
+            resumeClient.provider(resume.provider, "confirm", resumeDef.resume.body(resume.reference)).then(function (data) {
+                succeed({ gateway: resume.provider, accountId: null, data: data }, resumeClient);
             }).catch(function (error) {
                 preloader(site, false);
                 analytics.failed(resume.provider);
@@ -491,16 +569,26 @@
                     go(data.redirect_url, { action: action, declined: true, data: data });
                     return;
                 }
-                // Unclear (network, timeout, another payment running): never resend; check the status first
+                // Unclear (network, timeout, another payment running): never resend; check the status first, then
+                // reload the page when it was not paid or still cannot be told (the Core plugin sends a paid one on)
                 if (!status || status === 409 || status >= 500) {
                     setBusy(true, "verify");
                     say(messages.verify);
+                    var until = Date.now() + (config.verifyMaxMs || 150000);
+                    var reload = function (paid) {
+                        var event = emit(root, "verify-end", { action: action, paid: paid });
+                        if (!event.defaultPrevented) window.location.reload();
+                    };
                     var check = function () {
                         post(config.rest + "/status", {}).then(function (state) {
                             if (state && state.paid === true) return go(state.redirect_url, { action: action, data: state });
-                            if (state && state.paid === false) { setBusy(false, "failed"); preloader(site, false); return say(messages.pay_again); }
+                            if (state && state.paid === false) return reload(false);
+                            if (Date.now() >= until) return reload(null);
                             setTimeout(check, 5000);
-                        }).catch(function () { setTimeout(check, 5000); });
+                        }).catch(function () {
+                            if (Date.now() >= until) return reload(null);
+                            setTimeout(check, 5000);
+                        });
                     };
                     setTimeout(check, 3000);
                     return;

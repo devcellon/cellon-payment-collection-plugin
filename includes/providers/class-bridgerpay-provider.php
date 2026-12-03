@@ -2,9 +2,10 @@
 /**
  * BridgerPay (Checkout widget or BLOX card fields).
  *
- * Uses only the routes of the API `bridgerpay-gateway` release that the browser core was verified
- * against (nexus-payment-gateways/docs/payment-plugin-bridgerpay-v0.1.md). On by default; an API
- * environment without these routes answers 404 at intent and the checkout moves to the next provider.
+ * Intent and confirm go to the shared first-sale routes (payment_provider_slug "bridgerpay"); the BLOX
+ * charge-token has no shared route and keeps its own (api_routes()). Flow verified in
+ * nexus-payment-gateways/docs/payment-plugin-bridgerpay-v0.1.md. On by default; an API environment without
+ * these routes answers 404 at intent and the checkout moves to the next provider.
  *
  * @package Cellon\PaymentCollection
  */
@@ -55,19 +56,26 @@ class Bridgerpay_Provider extends Abstract_Provider {
 		];
 	}
 
-	/** Routes of the API `bridgerpay-gateway` release. */
+	/** BLOX token charge: the one BridgerPay step with no shared first-sale route. */
 	public function api_routes(): array {
 		return [
-			'intent'       => '/payment/bridgerpay/create-payment-intent',
-			'confirm'      => '/payment/bridgerpay/first-sale/payments/confirm',
 			'charge_token' => '/payment/bridgerpay/first-sale/payments/charge-token',
 		];
 	}
 
-	/** Widget session look, and the BLOX field labels / placeholders. Mode: the account's checkout_mode. */
+	/**
+	 * Widget session look, the BLOX field labels / placeholders, and the wallet slot. Mode: the account's
+	 * checkout_mode. With BLOX, Google Pay / Apple Pay open on a wallet-only Checkout session in the page's
+	 * wallet slot (the same element Stripe's and Solidgate's wallets use); 'wallet' => false turns it off.
+	 */
 	public function browser_options( array $env ): array {
 		$page_id = (int) ( $env['page_id'] ?? 0 );
+		$ids     = (array) ( $env['ids'] ?? [] );
 		return [
+			'wallet'            => true,
+			'walletContainerId' => (string) ( $ids['wallets'] ?? '' ),
+			// The Google Pay / Apple Pay button fills the slot's width, as tall as the PayPal button (55 px; iqpro 50 px)
+			'walletButton'      => [ 'height' => ( (string) ( $env['site'] ?? '' ) === 'iqpro' ? 50 : 55 ), 'borderRadius' => 4 ],
 			// alwaysVisibleInputs: the widget shows its own email input (the session carries the quiz
 			// result's dummy address) once the API generation forwards bridgerpay_session to the Vault.
 			'session' => [ 'singlePaymentMethod' => 'credit_card', 'theme' => 'light', 'payMode' => true, 'alwaysVisibleInputs' => [ 'email' => [ 'credit_card' ] ] ],
