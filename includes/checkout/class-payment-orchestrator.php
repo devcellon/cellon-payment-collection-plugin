@@ -375,6 +375,14 @@ final class Payment_Orchestrator {
 					$this->store->save( $session );
 					return $this->ok( $action );
 				}
+				// Paid and recorded only with redirect_page. A 200 without it is an unknown outcome (money may have
+				// moved): never recorded as paid and never paid again; the browser checks /status as after a 504
+				if ( ! is_string( $data['redirect_page'] ?? null ) || trim( $data['redirect_page'] ) === '' ) {
+					$session->set_status( $index, 'unknown' );
+					$this->store->save( $session );
+					Logger::error( 'pay.no_redirect_page', [ 'slug' => $slug ] );
+					return $this->error( 504, 'PAYMENT_RESULT_UNKNOWN', __( 'We are checking your payment. Please wait.', 'cellon-payment-collection' ), [ 'stage' => 'confirm' ] );
+				}
 				$session->attempts[ $index ]['reference'] = $provider->intent_reference( $data );
 				$session->set_status( $index, 'succeeded' );
 				$data['reference']       = $session->attempts[ $index ]['reference'];

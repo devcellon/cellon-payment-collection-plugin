@@ -160,7 +160,7 @@ Open points B1–B5 are in the BridgerPay document. B2, a top-level 3DS redirect
 
 ---
 
-## E. Evervault: card and merchant id Ready; wallet payments (E2) and 3DS (E3) Needed
+## E. Evervault: card and merchant id Ready; wallet payments (E2) and 3DS (E3) built, waiting for the API deploy
 
 Evervault's own UI Components collect the payment: its card form, and its Apple Pay and Google Pay buttons (not a processor's wallet), so WordPress and the API only ever see Evervault ciphertext. Nothing in the plugin names a processor: the Evervault account decides which processors it uses and in which order, so processors added to that account later need no plugin change.
 
@@ -169,9 +169,9 @@ Evervault's own UI Components collect the payment: its card form, and its Apple 
 | | |
 | --- | --- |
 | Route | `POST /payment/first-sale/payments/initiate` (R): the per-gateway `/payment/evervault/*` routes are not used |
-| Body | `payment_provider_slug: "evervault"`, `payment_provider_detail_id`, `email`, `quiz_result_id`, `user_on_iqbooster`, `prc_id`, `pricing_discount` (+ `ab_testing_price_category`, `customer_email` when set) and **one** of `card` / `wallet` (+ `three_ds_session_id` after 3DS, E3) |
-| `card` | `{ number, cvc, exp_month, exp_year }`: number and CVC `ev:` ciphertext only (Nexus's own pattern), expiry month 1–12 and a 2- or 4-digit year; other keys are dropped before the call |
-| 200 | Paid: the confirm's answer (`redirect_page`, `cross_sale` …, plus `psp_name`, `processor_payment_provider_detail_id`) |
+| Body | `payment_provider_slug: "evervault"`, `payment_provider_detail_id`, `email`, `quiz_result_id`, `user_on_iqbooster`, `prc_id`, `pricing_discount` (+ `ab_testing_price_category`, `customer_email` when set) and **one** of `card` / `card` + `wallet_type` / `wallet` (+ `three_ds_session_id` after 3DS, E3) |
+| `card` | `{ number, cvc, exp_month, exp_year }`: number and CVC `ev:` ciphertext only (Nexus's own pattern), expiry month 1–12 and a 2- or 4-digit year; other keys are dropped before the call. Without `cvc` only with `wallet_type: "google_pay"` (E2) |
+| 200 | Paid: the confirm's answer (`redirect_page`, `cross_sale` …, plus `psp_name`, `processor_payment_provider_detail_id`). **A 200 without `redirect_page` is an unknown outcome**: the plugin answers the browser 504 `PAYMENT_RESULT_UNKNOWN` and checks the quiz result before anything else (guide v0.1 section 4) |
 | 402 | Declined on every processor the API tried: `data.code` decides the failover (`PAYMENT_HARD_DECLINED` / `PAYMENT_BLOCKED` = stop; `PAYMENT_DECLINED_FUNDS` / `PAYMENT_3DS_FAILED` = the customer fixes it on the same form; others = next gateway), `data.decline_code` is passed on |
 | 504 | `PAYMENT_RESULT_UNKNOWN`: never paid again before the quiz result was checked (the next Pay is held, the browser asks `/status`) |
 
@@ -180,28 +180,32 @@ Evervault's own UI Components collect the payment: its card form, and its Apple 
 Requests to the backend:
 
 - **E1: `merchant_id` on `evervault` entries: done (2026-11-26).** The API sends it (`merchant_0353e9725a51` on the staging account), and the Evervault wallet button shows in the wallet slot next to PayPal. The `cellon_payment_collection_evervault_merchant_id` filter can still override it. Apple Pay also needs each domain registered with that Evervault merchant (and Evervault's `/.well-known/apple-developer-merchantid-domain-association` file served on it). Google Pay needs no registration. Both need HTTPS.
-- **E2: accept `wallet` on the Evervault initiate. Backend gap, still open (checked 2026-12-01 on `feature/evervault-bridgerpay-integration`).** The shared initiate's Evervault schema has no `wallet` key and requires `card`, so an Apple Pay / Google Pay payment gets 422 `VALIDATION_ERROR` ("wallet is not allowed" / "card is required"); nothing is charged and the checkout moves on like a failed intent. The plugin does not work around it. It sends what Evervault's components give, validated (ciphertext `ev:` only for the card numbers):
+- **E2: wallet payments. Built in the plugin to the backend's "Google Pay through Evervault: funnel integration guide" v0.1 (2026-12-02); the API side is on the developer's local Nexus only (`feature/evervault-bridgerpay-integration`), not on staging or dev yet.** Evervault's `process(paymentMethod)` gives one of two results, and the plugin sends the matching body. Until the deploy, staging refuses both (422), nothing is charged, and the checkout moves on like a failed intent.
+  - **Token branch** (a network token and its cryptogram: Apple Pay; Google Pay on Android with the card saved in Google Wallet). One initiate, no 3DS (the wallet authenticated the customer); the wallet sheet waits for the answer:
 
-  ```json
-  "wallet": {
-    "type": "apple_pay | google_pay",
-    "network_token": { "number": "ev:…", "exp_month": 12, "exp_year": 2029, "token_service_provider": "Apple" },
-    "cryptogram": "ev:… (or Google's base64)",
-    "eci": "05",
-    "payment_data_type": "3DSecure",
-    "brand": "visa",
-    "last_four": "4242",
-    "email": "payer@example.com"
-  }
-  ```
+    ```json
+    "wallet": {
+      "type": "google_pay | apple_pay",
+      "token_number": "ev:…",
+      "expiry_month": 12,
+      "expiry_year": 2028,
+      "cryptogram": "ev:…",
+      "eci": "02",
+      "token_service_provider": "Google",
+      "card": { "brand": "visa", "last_four": "1111" }
+    }
+    ```
 
-  **`email`** (optional): the payer's email from the wallet's sheet. Google Pay asks for it (`emailRequired`), Apple Pay too (`requestPayerDetails: ["email"]`), as the themes' Stripe wallets did. Keep it on the gateway side only, with this payment (the processor's customer or receipt email), where the Nexus cron collects it about 20 minutes later. Do **not** update the Cellon customer with it at payment time: the plugin calls no `update-customer-email` for a wallet payment. It is absent when the sheet gave no valid address.
-
-  Apple Pay and Google Pay `CRYPTOGRAM_3DS` give `network_token` + `cryptogram` (charge as a network-token payment with that cryptogram, no CVC). Google Pay `PAN_ONLY` gives `"card": { "number": "ev:…", "exp_month", "exp_year" }` instead (no CVC). Same answers as the card (200 / 402 / 504). Wallet payments get no 3DS step from the page (E3 is the card form's). Evervault's Google Pay guide recommends 3DS for a `PAN_ONLY` card. If the API wants that, `3ds-session` would have to accept `wallet` too; tell us and the page will run the same three steps for it.
+    From Evervault: `token_number` = `token.number` (Apple Pay: `networkToken.number`), expiry = `token.expiry` (the year sent with 4 digits), `cryptogram`, `eci` (left out when empty), `token_service_provider` = `token.tokenServiceProvider`, else `"Google"` (Apple Pay: `"Apple"`), `card.brand` in lower case, `card.last_four` = `card.lastFour` (`card` left out when Evervault gives neither).
+  - **Card branch** (Google Pay gave the card itself, no cryptogram: desktop and iPhone browsers, phones without the card in Google Wallet). `"card": { "number": "ev:…", "exp_month", "exp_year" }` plus `"wallet_type": "google_pay"`, **no CVC**, never inside `wallet` (guide section 6: 422). The Google Pay sheet closes first (the 3DS window cannot open over it); then, on the page, the same three steps as the card form (E3): `3ds-session` → the bank's window when `action-required` → initiate with `three_ds_session_id`.
+  - **No confirm** for either branch: the initiate charges and records the sale. Same answers as the card (200 with `redirect_page` / 402 / 504 / `THREE_DS_*` / 422).
+  - **Apple Pay: needs the backend to confirm.** The guide covers Google Pay only. Apple Pay always gives a token and a cryptogram, so the plugin sends the token-branch body with `type: "apple_pay"` and `token_service_provider` from Evervault, else `"Apple"`. If Nexus wants something else for Apple Pay, tell us.
+  - **`email`:** the payer's email from the wallet's sheet (Google Pay `emailRequired`, Apple Pay `requestPayerDetails: ["email"]`). The guide's `wallet` has no email key, so the plugin sends it as the initiate's top-level **`customer_email`** (both branches, and on `3ds-session`), the field the shared initiate already takes. An address typed on the page wins, and it is left out when it equals `email`. Nexus treats it like any `customer_email`: the session is bound to it and it is saved on the customer after payment. If Nexus wants the wallet's email elsewhere, tell us.
+  - **Cryptogram:** sent as Evervault gives it, never decrypted or changed: `ev:` ciphertext; an unencrypted base64 value is also passed on unchanged so that an Apple Pay payment never fails on the plugin's side because of its format.
 
   **Later charges without the customer (cross-sale, second split, renewals) are the backend's.** The page only takes the first sale. Save the wallet's payment method exactly as for an Evervault card today: the processor's saved method (`payment_method_id` + `gateway_customer_id`), set up for off-session use. The Offer page's cross-sale, the second split and every renewal then charge it as they charge a card. What the wallets give:
-  - **Google Pay** in desktop and iPhone browsers gives `card` (`PAN_ONLY`): the card itself, kept like the card form's card (no CVC). Android may give `network_token` + `cryptogram`.
-  - **Apple Pay** gives `network_token` + `cryptogram`. The page asks for a one-off payment (no recurring payment request), so Apple returns a device token (DPAN), not a merchant token (MPAN). Whether a processor accepts a DPAN for later merchant-initiated charges is that processor's rule.
+  - **Google Pay** in desktop and iPhone browsers gives the card itself (card branch), kept like the card form's card (no CVC). Android with the card in Google Wallet gives a token + cryptogram (token branch).
+  - **Apple Pay** gives a token + cryptogram (token branch). The page asks for a one-off payment (no recurring payment request), so Apple returns a device token (DPAN), not a merchant token (MPAN). Whether a processor accepts a DPAN for later merchant-initiated charges is that processor's rule.
   - **Cryptogram:** it is for this payment only and is never stored. Later charges use the token number and expiry with the processor's stored-credential reference of this first charge.
 - **E3: Evervault 3D Secure. Built in the plugin to "Evervault 3D Secure: funnel integration" v0.1 (2026-11-26); the API route is not on staging yet** (`3ds-session` answered 404 on 2026-11-26). For the card form, every Pay press:
   1. **Start 3D Secure.** `POST /payment/first-sale/payments/3ds-session` with the **same body** as the payment (`three_ds_profiling_id` is not sent yet). Nothing is charged.
@@ -221,7 +225,7 @@ Requests to the backend:
   - Pay stays disabled from step 1 until step 3 answers.
   - The card is read once, so the session's card is the one charged.
   - On the server, a payment may name only the session this checkout started last, for the same body (card, price fields, account), and only once. Anything else gets 422 `three_ds_session_mismatch` before any API call.
-  - Apple Pay / Google Pay skip the 3DS step: the wallet authenticated the payment.
+  - A wallet's token (Apple Pay; Google Pay token branch) skips the 3DS step: the wallet authenticated the payment. Google Pay's card branch takes it, after the sheet has closed (E2).
   - A `next_action` in a payment's answer is no longer used and is refused as "not available".
 
 ---

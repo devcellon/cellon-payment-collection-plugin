@@ -96,7 +96,8 @@ class Stripe_Provider extends Abstract_Provider {
 			'emailRequired'  => true,
 			'buttonHeight'   => $site === 'iqpro' ? 50 : 55,
 			'paymentMethods' => [ 'applePay' => 'always', 'googlePay' => 'always', 'link' => 'never', 'amazonPay' => 'never', 'paypal' => 'never' ],
-			'layout'         => $site === 'wwiqtest' ? [ 'maxColumns' => 1, 'maxRows' => 2 ] : [ 'maxColumns' => 2, 'maxRows' => 0, 'overflow' => 'never' ],
+			// One wallet per row: Apple Pay and Google Pay each take the slot's full width
+			'layout'         => $site === 'wwiqtest' ? [ 'maxColumns' => 1, 'maxRows' => 2 ] : [ 'maxColumns' => 1, 'maxRows' => 0, 'overflow' => 'never' ],
 		];
 		if ( $site === 'wwpersonality' ) {
 			$express['business'] = [ 'name' => ' ' ];

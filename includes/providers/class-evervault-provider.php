@@ -3,23 +3,28 @@
  * Evervault: card form, Apple Pay and Google Pay from Evervault's own UI Components; the API runs the payment in one call.
  *
  * The card number and CVC are typed into Evervault's iframe and reach this site only as `ev:` ciphertext; Apple Pay
- * and Google Pay give Evervault's encrypted network token (or, Google Pay PAN_ONLY, the encrypted card). Nothing here
- * names a processor: the Evervault account behind payment_provider_detail_id decides which processors it uses and in
- * which order, so a processor added to that account later needs no change here.
+ * and Google Pay give Evervault's encrypted network token and cryptogram (or, Google Pay's card branch, the encrypted
+ * card without a CVC). Nothing here names a processor: the Evervault account behind payment_provider_detail_id decides
+ * which processors it uses and in which order, so a processor added to that account later needs no change here.
  *
- * The payment is ONE call (Payment_Orchestrator::pay(), Payment_Api::pay()):
+ * The payment is ONE call (Payment_Orchestrator::pay(), Payment_Api::pay()); there is no confirm for Evervault:
  *   POST /payment/first-sale/payments/initiate  { payment_provider_slug: "evervault", payment_provider_detail_id,
- *        email, quiz_result_id, user_on_iqbooster, prc_id, pricing_discount, card | wallet [, three_ds_session_id] }
- *   200 = paid (the confirm's answer: redirect_page, cross_sale …)   402 = declined (data.code, data.decline_code;
- *   PAYMENT_3DS_FAILED: the bank did not confirm)   409 / 422 THREE_DS_*: the 3DS session cannot be used, start again
- *   504 = outcome unknown (PAYMENT_RESULT_UNKNOWN: never pay again before it is checked)
+ *        email, quiz_result_id, user_on_iqbooster, prc_id, pricing_discount [, customer_email], and one of:
+ *          card [, three_ds_session_id]                              the card form (number, cvc, exp_month, exp_year)
+ *          card + wallet_type: "google_pay" [, three_ds_session_id]  Google Pay's card branch (no cvc)
+ *          wallet                                                    a wallet's token (Apple Pay; Google Pay token) }
+ *   200 with redirect_page = paid and recorded (without it: outcome unknown)   402 = declined (data.code,
+ *   data.decline_code; PAYMENT_3DS_FAILED: the bank did not confirm)   409 / 422 THREE_DS_*: the 3DS session cannot be
+ *   used, start again   504 = outcome unknown (PAYMENT_RESULT_UNKNOWN: never pay again before it is checked)
  * The API tries the account's processors in turn, so the call has no time limit by default (pay_timeout()).
+ * Wallet bodies: "Google Pay through Evervault: funnel integration guide" v0.1 (BACKEND-CONTRACTS.md E2). The payer's
+ * email from a wallet's sheet comes as customer_email (Abstract_Provider::customer_email()); wallet has no email key.
  *
- * 3D Secure (Three_Ds_Provider, BACKEND-CONTRACTS.md E3), for the card form's card: before the payment the browser
- * asks for a 3DS session (POST /payment/first-sale/payments/3ds-session, same body). "skipped" = pay without one;
- * "evervault" = a session (tds_…), with the bank's window (evervault.ui.threeDSecure) first when its status is
- * "action-required"; the payment then names it. The API's switch decides whether 3DS runs, so it never needs a release
- * here. Apple Pay / Google Pay pay without this step.
+ * 3D Secure (Three_Ds_Provider, BACKEND-CONTRACTS.md E3), for a card (the card form's, or Google Pay's card branch):
+ * before the payment the browser asks for a 3DS session (POST /payment/first-sale/payments/3ds-session, same body).
+ * "skipped" = pay without one; "evervault" = a session (tds_…), with the bank's window (evervault.ui.threeDSecure)
+ * first when its status is "action-required"; the payment then names it. The API's switch decides whether 3DS runs, so
+ * it never needs a release here. A wallet's token pays without this step (the wallet authenticated it).
  *
  * @package Cellon\PaymentCollection
  */
@@ -43,17 +48,15 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 
 	const CIPHERTEXT_MAX = 4000;
 
-	/** A wallet cryptogram Evervault left unencrypted (base64). */
+	/**
+	 * A wallet cryptogram Evervault left unencrypted (base64). The guide sends cryptograms as Evervault gives them
+	 * (`ev:`); this is accepted too so that an Apple Pay payment never fails here on its format (passed on unchanged).
+	 */
 	const CRYPTOGRAM = '/^[A-Za-z0-9+\/]{8,200}={0,2}$/';
 
 	const THREE_DS_SESSION = '/^tds_[A-Za-z0-9_-]{1,120}$/';
 
 	const MERCHANT_ID = '/^merchant_[A-Za-z0-9_-]{1,64}$/';
-
-	/** Currencies whose smallest unit is the currency itself (Apple Pay / Google Pay take amounts in it). */
-	const ZERO_DECIMAL = [ 'BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'UYI', 'VND', 'VUV', 'XAF', 'XOF', 'XPF' ];
-
-	const THREE_DECIMAL = [ 'BHD', 'JOD', 'KWD', 'OMR', 'TND' ];
 
 	/** Card form labels and placeholders per language (Email_Texts keys); other languages get English. */
 	const TEXTS = [
@@ -91,13 +94,18 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 	protected function intent_fields(): array {
 		return [
 			'card'                => [ 'type' => 'evervault_card' ],
+			// Google Pay's card branch: the card Google Pay gave (it gives no CVC)
+			'wallet_type'         => [ 'type' => 'enum', 'values' => [ 'google_pay' ] ],
 			'wallet'              => [ 'type' => 'evervault_wallet' ],
 			// The 3DS session this checkout started for this payment (three_ds_session())
 			'three_ds_session_id' => [ 'type' => 'string', 'max' => 128, 'pattern' => self::THREE_DS_SESSION ],
 		];
 	}
 
-	/** The one call's body: exactly one of card (the card form) and wallet (Apple Pay / Google Pay). */
+	/**
+	 * The one call's body: exactly one of card (the card form, or Google Pay's card branch with wallet_type) and wallet
+	 * (a wallet's token). A card without CVC is Google Pay's only: wallet_type must say so.
+	 */
 	public function build_intent_body( Checkout_Context $context, array $input, ?int $account_id ) {
 		$body = parent::build_intent_body( $context, $input, $account_id );
 		if ( is_wp_error( $body ) ) {
@@ -105,6 +113,12 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 		}
 		if ( isset( $body['card'] ) === isset( $body['wallet'] ) ) {
 			return $this->invalid( isset( $body['card'] ) ? 'wallet' : 'card', 'pay' );
+		}
+		if ( isset( $body['wallet_type'] ) && ! isset( $body['card'] ) ) {
+			return $this->invalid( 'wallet_type', 'pay' );
+		}
+		if ( isset( $body['card'] ) && ! isset( $body['card']['cvc'] ) && ! isset( $body['wallet_type'] ) ) {
+			return $this->invalid( 'card', 'pay' );
 		}
 		return $body;
 	}
@@ -133,8 +147,8 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 	}
 
 	/**
-	 * The 3ds-session body: the payment's own body (same price fields, same card), card form only. A wallet's
-	 * payment was authenticated in the wallet.
+	 * The 3ds-session body: the payment's own body (same price fields, same card), for a card only: the card form's,
+	 * or Google Pay's card branch (card + wallet_type). A wallet's token was authenticated in the wallet.
 	 */
 	public function three_ds_body( Checkout_Context $context, array $input, ?int $account_id ) {
 		unset( $input['three_ds_session_id'], $input['wallet'] );
@@ -171,7 +185,7 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 
 	/**
 	 * The card form's look and labels, and Evervault's Apple Pay / Google Pay: the page's wallet container, the amount
-	 * in the currency's smallest unit, and the Evervault merchant (the account's merchant_id from the provider list,
+	 * (price × 100 in every currency, see wallet_amount()), and the Evervault merchant (the account's merchant_id from the provider list,
 	 * or the cellon_payment_collection_evervault_merchant_id filter). Nothing secret: Team ID, App ID and merchant
 	 * id are public.
 	 */
@@ -193,7 +207,7 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 
 		$ids     = (array) ( $env['ids'] ?? [] );
 		$context = $env['context'] ?? null;
-		$amount  = $context instanceof Checkout_Context ? self::minor_units( $context->amount, $context->currency ) : null;
+		$amount  = $context instanceof Checkout_Context ? self::wallet_amount( $context->amount, $context->currency ) : null;
 		if ( ! empty( $ids['wallets'] ) && $amount !== null ) {
 			// As tall as the PayPal button and Stripe's wallet next to it (55 px; iqpro 50 px)
 			$size = [ 'width' => '100%', 'height' => ( (string) ( $env['site'] ?? '' ) === 'iqpro' ? 50 : 55 ) . 'px' ];
@@ -215,7 +229,7 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 				],
 				'locale'      => strlen( $language ) === 2 ? $language : 'en',
 				// The sheet asks for the payer's email (as the themes' Stripe wallets did with emailRequired); it goes
-				// with the wallet payment only (wallet.email), never to the Cellon customer
+				// with the payment as customer_email (an address typed on the page wins)
 				'applePay'    => [ 'type' => 'plain', 'style' => 'black', 'borderRadius' => 4, 'size' => $size, 'requestPayerDetails' => [ 'email' ] ],
 				'googlePay'   => [ 'type' => 'plain', 'color' => 'black', 'borderRadius' => 4, 'size' => $size, 'allowedAuthMethods' => [ 'PAN_ONLY', 'CRYPTOGRAM_3DS' ], 'emailRequired' => true ],
 			];
@@ -243,13 +257,20 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 		return preg_match( self::MERCHANT_ID, $merchant ) ? $merchant : '';
 	}
 
-	/** @param mixed $amount Major units (e.g. 7.99). */
-	private static function minor_units( $amount, string $currency ): ?int {
+	/**
+	 * The amount for evervault.transactions.create: the price × 100 in every currency (¥199 → 19900, $7.99 → 799).
+	 * Evervault's Google Pay and Apple Pay always show amount / 100 with 2 decimals, whatever the currency
+	 * (ui-components GooglePay: totalPrice = (amount/100).toFixed(2); js.evervault.com/v2 Apple Pay: the same), so
+	 * sending yen as-is (199) showed ¥2 on the sheet. Display only: the initiate call sends no amount, Nexus charges
+	 * its own price. 3-decimal currencies (KWD…) can only be shown to 2 decimals.
+	 *
+	 * @param mixed $amount Major units (e.g. 7.99, 199).
+	 */
+	private static function wallet_amount( $amount, string $currency ): ?int {
 		if ( ! is_numeric( $amount ) || (float) $amount <= 0 || ! preg_match( '/^[A-Z]{3}$/', $currency ) ) {
 			return null;
 		}
-		$factor = in_array( $currency, self::ZERO_DECIMAL, true ) ? 1 : ( in_array( $currency, self::THREE_DECIMAL, true ) ? 1000 : 100 );
-		return (int) round( (float) $amount * $factor );
+		return (int) round( (float) $amount * 100 );
 	}
 
 	/* ------------------------------------------------------------ payment data */
@@ -270,28 +291,38 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 	}
 
 	/**
-	 * The card form's card exactly as the API accepts it: encrypted number and CVC, expiry month and year. Anything
-	 * else is refused (null), so a plain card number never reaches the API or a log.
+	 * A card exactly as the API accepts it: encrypted number, expiry month and year, and the encrypted CVC (the card
+	 * form's; Google Pay's card branch has none, build_intent_body() then requires wallet_type). Anything else is
+	 * refused (null), so a plain card number never reaches the API or a log.
 	 *
 	 * @param mixed $value
-	 * @return array{number:string, cvc:string, exp_month:int, exp_year:int}|null
+	 * @return array{number:string, cvc?:string, exp_month:int, exp_year:int}|null
 	 */
 	private static function card( $value ): ?array {
-		if ( ! is_array( $value ) || ! self::encrypted( $value['number'] ?? null ) || ! self::encrypted( $value['cvc'] ?? null ) ) {
+		if ( ! is_array( $value ) || ! self::encrypted( $value['number'] ?? null ) ) {
+			return null;
+		}
+		$cvc = $value['cvc'] ?? null;
+		if ( $cvc !== null && $cvc !== '' && ! self::encrypted( $cvc ) ) {
 			return null;
 		}
 		$expiry = self::expiry( $value );
-		return $expiry === null ? null : [ 'number' => $value['number'], 'cvc' => $value['cvc'] ] + $expiry;
+		if ( $expiry === null ) {
+			return null;
+		}
+		$card = [ 'number' => $value['number'] ];
+		if ( $cvc !== null && $cvc !== '' ) {
+			$card['cvc'] = $cvc;
+		}
+		return $card + $expiry;
 	}
 
 	/**
-	 * Apple Pay / Google Pay from Evervault's components:
-	 *   { type: apple_pay | google_pay,
-	 *     network_token: { number (ev:), exp_month, exp_year, token_service_provider }, cryptogram, eci   (Apple Pay;
-	 *       Google Pay CRYPTOGRAM_3DS)
-	 *     | card: { number (ev:), exp_month, exp_year }                                                    (Google Pay
-	 *       PAN_ONLY: the card itself, no CVC)
-	 *     payment_data_type, brand, last_four, email (optional; the payer's email from the sheet) }
+	 * A wallet's token (guide v0.1 section 3: Google Pay's token branch; Apple Pay the same way, with type apple_pay):
+	 *   { type: apple_pay | google_pay, token_number (ev:), expiry_month, expiry_year (4 digits), cryptogram,
+	 *     eci (optional), token_service_provider (default "Apple" / "Google"),
+	 *     card: { brand (lower case), last_four } (optional) }
+	 * Google Pay's card branch is not a wallet: card + wallet_type (the API refuses a card inside wallet).
 	 *
 	 * @param mixed $value
 	 * @return array<string,mixed>|null
@@ -300,54 +331,38 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 		if ( ! is_array( $value ) || ! in_array( $value['type'] ?? '', [ 'apple_pay', 'google_pay' ], true ) ) {
 			return null;
 		}
-		$out = [ 'type' => $value['type'] ];
-
-		if ( isset( $value['network_token'] ) ) {
-			$token  = $value['network_token'];
-			$expiry = is_array( $token ) ? self::expiry( $token ) : null;
-			if ( $expiry === null || ! self::encrypted( $token['number'] ?? null ) ) {
-				return null;
-			}
-			$cryptogram = $value['cryptogram'] ?? null;
-			if ( ! self::encrypted( $cryptogram ) && ! ( is_string( $cryptogram ) && preg_match( self::CRYPTOGRAM, $cryptogram ) ) ) {
-				return null;
-			}
-			$out['network_token'] = [ 'number' => $token['number'] ] + $expiry;
-			$provider             = self::word( $token['token_service_provider'] ?? null, 20 );
-			if ( $provider !== null ) {
-				$out['network_token']['token_service_provider'] = $provider;
-			}
-			$out['cryptogram'] = $cryptogram;
-			if ( isset( $value['eci'] ) && is_scalar( $value['eci'] ) && preg_match( '/^\d{1,2}$/', (string) $value['eci'] ) ) {
-				$out['eci'] = (string) $value['eci'];
-			}
-		} elseif ( isset( $value['card'] ) && $value['type'] === 'google_pay' ) {
-			$card   = $value['card'];
-			$expiry = is_array( $card ) ? self::expiry( $card ) : null;
-			if ( $expiry === null || ! self::encrypted( $card['number'] ?? null ) ) {
-				return null;
-			}
-			$out['card'] = [ 'number' => $card['number'] ] + $expiry;
-		} else {
+		$expiry = self::expiry( $value, 'expiry_month', 'expiry_year' );
+		if ( $expiry === null || ! self::encrypted( $value['token_number'] ?? null ) ) {
 			return null;
 		}
-
-		foreach ( [ 'payment_data_type' => 40, 'brand' => 30 ] as $key => $max ) {
-			$word = self::word( $value[ $key ] ?? null, $max );
-			if ( $word !== null ) {
-				$out[ $key ] = $word;
-			}
+		$cryptogram = $value['cryptogram'] ?? null;
+		if ( ! self::encrypted( $cryptogram ) && ! ( is_string( $cryptogram ) && preg_match( self::CRYPTOGRAM, $cryptogram ) ) ) {
+			return null;
 		}
-		if ( isset( $value['last_four'] ) && is_scalar( $value['last_four'] ) && preg_match( '/^\d{4}$/', (string) $value['last_four'] ) ) {
-			$out['last_four'] = (string) $value['last_four'];
+		$out = [
+			'type'                   => $value['type'],
+			'token_number'           => $value['token_number'],
+			'expiry_month'           => $expiry['expiry_month'],
+			// A token's year in 4 digits, as the guide's body has it
+			'expiry_year'            => $expiry['expiry_year'] < 100 ? 2000 + $expiry['expiry_year'] : $expiry['expiry_year'],
+			'cryptogram'             => $cryptogram,
+		];
+		// The guide's order: eci (left out when empty), then token_service_provider
+		if ( isset( $value['eci'] ) && is_scalar( $value['eci'] ) && preg_match( '/^\d{1,2}$/', (string) $value['eci'] ) ) {
+			$out['eci'] = (string) $value['eci'];
 		}
-		// The payer's email from the wallet's sheet: it goes with this payment to the gateway side only. It never
-		// updates the Cellon customer (no update-customer-email; Payment_Orchestrator::pay() collects no email).
-		if ( isset( $value['email'] ) && is_string( $value['email'] ) && strlen( $value['email'] ) <= 254 ) {
-			$email = sanitize_email( $value['email'] );
-			if ( is_email( $email ) ) {
-				$out['email'] = $email;
-			}
+		$out['token_service_provider'] = self::word( $value['token_service_provider'] ?? null, 20 ) ?? ( $value['type'] === 'apple_pay' ? 'Apple' : 'Google' );
+		$card  = is_array( $value['card'] ?? null ) ? $value['card'] : [];
+		$shown = [];
+		$brand = self::word( $card['brand'] ?? null, 30 );
+		if ( $brand !== null ) {
+			$shown['brand'] = strtolower( $brand );
+		}
+		if ( isset( $card['last_four'] ) && is_scalar( $card['last_four'] ) && preg_match( '/^\d{4}$/', (string) $card['last_four'] ) ) {
+			$shown['last_four'] = (string) $card['last_four'];
+		}
+		if ( $shown ) {
+			$out['card'] = $shown;
 		}
 		return $out;
 	}
@@ -358,16 +373,16 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 	}
 
 	/**
-	 * @param array<string,mixed> $value exp_month, exp_year (2 or 4 digits).
-	 * @return array{exp_month:int, exp_year:int}|null
+	 * @param array<string,mixed> $value Month and year (2 or 4 digits) under the given keys.
+	 * @return array<string,int>|null [ $month_key => int, $year_key => int ]
 	 */
-	private static function expiry( array $value ): ?array {
-		$month = self::digits( $value['exp_month'] ?? null );
-		$year  = self::digits( $value['exp_year'] ?? null );
+	private static function expiry( array $value, string $month_key = 'exp_month', string $year_key = 'exp_year' ): ?array {
+		$month = self::digits( $value[ $month_key ] ?? null );
+		$year  = self::digits( $value[ $year_key ] ?? null );
 		if ( $month === null || $month < 1 || $month > 12 || $year === null || ( $year > 99 && ( $year < 2000 || $year > 2100 ) ) ) {
 			return null;
 		}
-		return [ 'exp_month' => $month, 'exp_year' => $year ];
+		return [ $month_key => $month, $year_key => $year ];
 	}
 
 	/** @param mixed $value A non-negative whole number, as int or digit string. */

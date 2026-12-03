@@ -10,7 +10,8 @@
  * Options (Bridgerpay_Provider::browser_options): mode, session, attributes, blox { labels, placeholders,
  * style, fontsSources, classNames }, confirmPollMs, confirmTimeoutMs, threeDsTimeoutMs,
  * wallet (BLOX: Google Pay / Apple Pay in walletContainerId, default on), walletSession (extra session
- * options for that wallet widget).
+ * options for that wallet widget), walletButton { height, borderRadius, googlePay: extra Google createButton
+ * options } (the wallet button is always the slot's full width).
  */
 (function (window, document) {
     "use strict";
@@ -28,11 +29,28 @@
         // browser's focus ring on the name field
         ".cellon-blox--checked .bp-blox--invalid,.cellon-blox--checked .cellon-blox__input:invalid{border-color:" + INVALID_COLOR + "!important}" +
         ".cellon-blox--checked .cellon-blox__input:invalid{outline-color:" + INVALID_COLOR + "}" +
-        // The native wallet button fills the slot at the height of Stripe's and Solidgate's wallet buttons
-        ".cellon-bridgerpay__wallet{width:100%}" +
-        ".cellon-bridgerpay__wallet .wallet-google-pay,.cellon-bridgerpay__wallet .wallet-google-pay>div{width:100%!important}" +
-        ".cellon-bridgerpay__wallet button.gpay-button{display:block;width:100%!important;min-width:0!important;height:50px!important;border-radius:4px!important}" +
-        ".cellon-bridgerpay__wallet apple-pay-button{display:block;width:100%;--apple-pay-button-width:100%;--apple-pay-button-height:50px;--apple-pay-button-border-radius:4px}";
+        // The native wallet button fills the whole slot (100% wide), as tall as the PayPal button next to it
+        // (options.walletButton). Google Pay is drawn in fill mode (WALLET_GOOGLE_PAY_CONFIG), so it follows the
+        // slot's width; while it loads off screen the host is --pending
+        ".cellon-bridgerpay__wallet{display:block;width:100%;height:var(--cellon-bp-wallet-height,50px)}" +
+        ".cellon-bridgerpay__wallet--pending{position:absolute;left:-10000px;top:0;width:300px}" +
+        ".cellon-bridgerpay__wallet .wallet-google-pay{display:block;width:100%!important;height:100%!important}" +
+        ".cellon-bridgerpay__wallet .gpay-card-info-container-fill,.cellon-bridgerpay__wallet .gpay-card-info-container," +
+        ".cellon-bridgerpay__wallet button.gpay-button{display:block;width:100%!important;min-width:0!important;height:100%!important;" +
+        "border-radius:var(--cellon-bp-wallet-radius,4px)!important}" +
+        ".cellon-bridgerpay__wallet apple-pay-button{display:block;width:100%;--apple-pay-button-width:100%;" +
+        "--apple-pay-button-height:var(--cellon-bp-wallet-height,50px);--apple-pay-button-border-radius:var(--cellon-bp-wallet-radius,4px)}";
+
+    /**
+     * BridgerPay's wallet script passes every `button…` key of this page global to Google's createButton(): fill mode
+     * makes the Google Pay button as wide and tall as its container, instead of Google's fixed default size.
+     */
+    var WALLET_GOOGLE_PAY_CONFIG = "BP_GOOGLE_PAY_WALLET_BUTTON_CONFIG";
+
+    function cssSize(value, fallback) {
+        if (value === undefined || value === null || value === "") return fallback;
+        return typeof value === "number" ? value + "px" : String(value);
+    }
 
     function addStyles() {
         if (document.getElementById(CSS_ID)) return;
@@ -252,10 +270,19 @@
             var accountId = CP.cleanValue(intent.payment_provider_detail_id) || ctx.gateway.accountId;
 
             var host = document.createElement("div");
-            host.className = "cellon-bridgerpay__wallet";
             // Built off screen; it moves into the slot once its button is ready (the page shows the wallet
             // row whenever the slot has children)
-            host.style.cssText = "position:absolute;left:-10000px;top:0;width:300px";
+            host.className = "cellon-bridgerpay__wallet cellon-bridgerpay__wallet--pending";
+            var size = settings.walletButton || {};
+            var radius = parseInt(cssSize(size.borderRadius, "4px"), 10);
+            host.style.setProperty("--cellon-bp-wallet-height", cssSize(size.height, "50px"));
+            host.style.setProperty("--cellon-bp-wallet-radius", (isNaN(radius) ? 4 : radius) + "px");
+            // Read by BridgerPay's wallet script when it draws the Google Pay button
+            window[WALLET_GOOGLE_PAY_CONFIG] = assign({
+                buttonSizeMode: "fill",
+                buttonColor: "black",
+                buttonRadius: isNaN(radius) ? 4 : radius,
+            }, size.googlePay);
             addStyles();
             var processing = false, settled = false;
             var listeners = [];
@@ -284,7 +311,7 @@
             }
 
             on("wallet-button-is-ready", function () {
-                host.style.cssText = "";
+                host.classList.remove("cellon-bridgerpay__wallet--pending");
                 slot.appendChild(host);
             });
             // No wallet on this device or browser, or the account has none enabled

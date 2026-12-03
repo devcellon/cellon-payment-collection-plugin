@@ -10,7 +10,7 @@
  *     confirm (unknown: the checkout asks the server until it knows).
  * No timer limits the payment: the API may try several processors before it answers.
  *
- * 3D Secure (card form only; BACKEND-CONTRACTS.md E3), every Pay press:
+ * 3D Secure (the card form's card and Google Pay's card branch; BACKEND-CONTRACTS.md E3), every Pay press:
  *   1. …/providers/evervault/3ds-session with the same card: "skipped" → step 3 without a session; "evervault" → keep
  *      its three_ds_session_id. Nothing is charged; a refusal is an intent failure.
  *   2. Only when its status is "action-required": the bank's window (evervault.ui.threeDSecure, a modal). Whatever it
@@ -20,14 +20,15 @@
  *      (THREE_DS_NOT_FINISHED, THREE_DS_SESSION_EXPIRED / _MISMATCH / _NOT_FOUND): nothing charged, the form stays and
  *      the customer presses Pay again, which starts again from step 1 (decision "again", core.js).
  * One session per Pay press, never reused; the card is not read again in between, so the session's card is the one
- * charged. Apple Pay / Google Pay pay without this step (authenticated in the wallet).
+ * charged. A wallet's token (Apple Pay; Google Pay with the card in Google Wallet) pays without this step: the wallet
+ * authenticated it. Google Pay's card branch (the card itself, no CVC) takes it, after its sheet has closed.
  * Sandbox: 4242 4242 4242 4242 shows the bank's window; Evervault's 3DS page lists the other test cards.
  *
  * Keys: Team ID (gateway.teamId) and App ID (gateway.publicKey); wallets: the Evervault merchant (gateway.merchantId,
  * else options.wallets.merchantId).
  * Options (Evervault_Provider::browser_options): theme ("clean"), translations { number, expiry, cvc: { label,
  * placeholder } }, threeDSecure (evervault.ui.threeDSecure options), wallets { containerId, merchantId, transaction
- * { amount (smallest unit), currency, country }, locale, applePay {…}, googlePay {…} } (absent: no wallets).
+ * { amount (price × 100 in every currency: Evervault shows amount / 100, so ¥199 = 19900), currency, country }, locale, applePay {…}, googlePay {…} } (absent: no wallets).
  */
 (function (window, document) {
     "use strict";
@@ -90,31 +91,52 @@
     }
 
     /**
-     * Evervault's Apple Pay / Google Pay payload → the server's wallet body. Apple Pay gives networkToken, Google Pay
-     * token (both with an encrypted DPAN and a cryptogram); Google Pay PAN_ONLY gives the encrypted card instead.
-     * The payer's email goes with this payment only (gateway side); it never updates the Cellon customer.
+     * Evervault's Apple Pay / Google Pay result (process's paymentMethod) → the payment's fields, per "Google Pay
+     * through Evervault: funnel integration guide" v0.1 (BACKEND-CONTRACTS.md E2):
+     *   - token branch (a network token and its cryptogram: Apple Pay; Google Pay with the card saved in Google
+     *     Wallet): { wallet: { type, token_number, expiry_month, expiry_year, cryptogram, eci?, token_service_provider,
+     *     card: { brand (lower case), last_four } } }; authenticated in the wallet, no 3DS.
+     *   - card branch (Google Pay gave the card itself, no cryptogram: desktop browsers, phones without the card in
+     *     Google Wallet): { card: { number, exp_month, exp_year }, wallet_type: "google_pay" }; no CVC, 3DS as the
+     *     card form. Never the card inside wallet (the API refuses it: 422).
+     * The payer's email from the sheet goes as customer_email, an initiate field the API takes (wallet has no email
+     * key); an address typed on the page wins (startBody, core.js).
+     * Resolves { branch: "token" | "card", fields } or null (nothing the API can charge).
      */
-    function walletPayload(type, data) {
+    function walletPayment(type, data) {
         if (!data) return null;
         var token = data.networkToken || data.token;
         var card = data.card || {};
-        var out = { type: type };
-        if (token && token.number) {
-            out.network_token = assign({ number: token.number }, expiryOf(token));
-            if (token.tokenServiceProvider) out.network_token.token_service_provider = String(token.tokenServiceProvider);
-            out.cryptogram = data.cryptogram;
-            if (data.eci != null && data.eci !== "") out.eci = String(data.eci);
-        } else if (card.number) {
-            out.card = assign({ number: card.number }, expiryOf(card));
+        var fields;
+        var branch;
+        if (token && token.number && data.cryptogram) {
+            var expiry = expiryOf(token);
+            var wallet = {
+                type: type,
+                token_number: token.number,
+                expiry_month: expiry.exp_month,
+                expiry_year: expiry.exp_year,
+                cryptogram: data.cryptogram,
+            };
+            if (data.eci != null && data.eci !== "") wallet.eci = String(data.eci);
+            wallet.token_service_provider = token.tokenServiceProvider
+                ? String(token.tokenServiceProvider)
+                : (type === "apple_pay" ? "Apple" : "Google");
+            var shown = {};
+            if (card.brand) shown.brand = String(card.brand).toLowerCase();
+            if (card.lastFour) shown.last_four = String(card.lastFour);
+            if (shown.brand || shown.last_four) wallet.card = shown;
+            branch = "token";
+            fields = { wallet: wallet };
+        } else if (type === "google_pay" && card.number) {
+            branch = "card";
+            fields = { card: assign({ number: card.number }, expiryOf(card)), wallet_type: "google_pay" };
         } else {
             return null;
         }
-        if (data.paymentDataType) out.payment_data_type = String(data.paymentDataType);
-        if (card.brand) out.brand = String(card.brand);
-        if (card.lastFour) out.last_four = String(card.lastFour);
         var email = payerEmail(data);
-        if (email) out.email = email;
-        return out;
+        if (email) fields.customer_email = email;
+        return { branch: branch, fields: fields };
     }
 
     function mount(ctx) {
@@ -294,15 +316,24 @@
                         var fail = function (message) {
                             try { if (helpers && typeof helpers.fail === "function") helpers.fail({ message: message }); } catch (e) { /* ignore */ }
                         };
-                        var payload = walletPayload(type, data);
-                        if (!payload || busy || !live) {
+                        var payment = walletPayment(type, data);
+                        if (!payment || busy || !live) {
                             fail("Your payment could not be processed.");
                             return Promise.resolve();
                         }
                         busy = true;
                         events.processing();
-                        // A wallet's payment was authenticated in the wallet: no 3DS session
-                        return pay({ wallet: payload }).then(function (outcome) {
+                        if (payment.branch === "card") {
+                            // Google Pay's card branch: the bank's 3DS window cannot open while the sheet shows (the
+                            // payment would hang), so the sheet closes now and the card is paid on the page like the
+                            // card form's (3DS session → window when asked → payment); the outcome shows on the page
+                            window.setTimeout(function () {
+                                payCard(payment.fields).then(settle).then(release, release);
+                            }, 0);
+                            return Promise.resolve();
+                        }
+                        // Token branch: authenticated in the wallet, no 3DS session; the sheet waits for the answer
+                        return pay(payment.fields).then(function (outcome) {
                             if (outcome.failure) fail(outcome.failure.message);
                             // The sheet closes; the outcome goes on on the page (next page or the notice)
                             Promise.resolve().then(function () { return settle(outcome); }).then(release, release);

@@ -74,6 +74,8 @@ class Bridgerpay_Provider extends Abstract_Provider {
 		return [
 			'wallet'            => true,
 			'walletContainerId' => (string) ( $ids['wallets'] ?? '' ),
+			// The Google Pay / Apple Pay button fills the slot's width, as tall as the PayPal button (55 px; iqpro 50 px)
+			'walletButton'      => [ 'height' => ( (string) ( $env['site'] ?? '' ) === 'iqpro' ? 50 : 55 ), 'borderRadius' => 4 ],
 			// alwaysVisibleInputs: the widget shows its own email input (the session carries the quiz
 			// result's dummy address) once the API generation forwards bridgerpay_session to the Vault.
 			'session' => [ 'singlePaymentMethod' => 'credit_card', 'theme' => 'light', 'payMode' => true, 'alwaysVisibleInputs' => [ 'email' => [ 'credit_card' ] ] ],
