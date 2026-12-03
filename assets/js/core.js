@@ -337,7 +337,7 @@
         "validation_error", "incomplete_number", "incomplete_cvc", "incomplete_expiry",
         "incorrect_cvc", "invalid_cvc", "incorrect_number", "invalid_number", "invalid_expiry_month", "invalid_expiry_year",
         "expired_card", "incorrect_zip", "insufficient_funds", "card_velocity_exceeded", "withdrawal_count_limit_exceeded",
-        "authentication_required", "payment_intent_authentication_failure", "call_issuer", "transaction_not_allowed",
+        "authentication_required", "payment_intent_authentication_failure", "call_issuer",
         // Solidgate
         "2.06", "2.08", "2.09", "2.12", "2.15", "3.01", "3.02", "3.03", "3.05", "3.06", "3.07", "3.09", "3.13", "4.08",
         "5.01", "7.01", "7.02", "7.05",
@@ -358,9 +358,19 @@
     ]);
 
     /**
-     * next_gateway | retry_same | stop | verify | again. Everything else at "payment" is a soft or processor decline
-     * (generic_decline, do_not_honor, Solidgate 0.01 / 3.04 / 5.xx, BridgerPay declined): another acquirer may
-     * approve it. "again": the same form stays and the customer presses Pay again (never another gateway).
+     * Gateways whose declines move to the next gateway only for the codes listed here: another acquirer may approve
+     * them. Any other decline of such a gateway that is not a hard decline (STOP) stays on the same form.
+     */
+    var NEXT_GATEWAY_ONLY = {
+        // Stripe decline_code / code
+        stripe: set(["do_not_honor", "generic_decline", "transaction_not_allowed", "try_again_later", "processing_error"]),
+    };
+
+    /**
+     * next_gateway | retry_same | stop | verify | again. A gateway in NEXT_GATEWAY_ONLY moves on for its listed codes
+     * only. For the others, everything else at "payment" is a soft or processor decline (Solidgate 0.01 / 3.04 /
+     * 5.xx, BridgerPay declined, Evervault PAYMENT_DECLINED): another acquirer may approve it. "again": the same form
+     * stays and the customer presses Pay again (never another gateway).
      */
     CP.decide = function (failure) {
         // Nothing was charged yet: an SDK, key or intent problem always moves on (silently)
@@ -373,6 +383,8 @@
         var code = String(failure.code || "").toLowerCase();
         if (code === "outcome_unknown" || code === "processing" || code === "payment_result_unknown") return "verify";
         if (STOP[code]) return "stop";
+        var only = Object.prototype.hasOwnProperty.call(NEXT_GATEWAY_ONLY, failure.gateway) ? NEXT_GATEWAY_ONLY[failure.gateway] : null;
+        if (only) return only[code] ? "next_gateway" : "retry_same";
         if (RETRY_SAME[code]) return "retry_same";
         return "next_gateway";
     };

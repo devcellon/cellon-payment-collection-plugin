@@ -28,7 +28,8 @@
  *   express_layout row | stack        wallets + PayPal: side by side (one per row when narrow, two
  *                                     wallets get a row of their own) | every button a full-width row  default row
  *   class          extra classes on the wrapper
- *   switch_on      all | fixable | soft   which failures move to the next provider   default all
+ *   switch_on      all | fixable | soft   which declines move to the next provider: soft = only those
+ *                                     another acquirer may approve (core.js CP.decide)   default soft
  *   last_gateway   fail | retry       failure on the last provider           default fail
  *   max_switches   gateway switches after a declined payment. Empty = every card gateway once
  *                  (Stripe → BridgerPay → Solidgate); after the last one the box ends (last_gateway).
@@ -160,7 +161,7 @@ final class Shortcode {
 				'card_back_icon' => '',
 				'express_layout' => 'row',
 				'class'        => '',
-				'switch_on'    => 'all',
+				'switch_on'    => 'soft',
 				'last_gateway' => 'fail',
 				'max_switches' => '',
 				'switch_delay' => '1500',
@@ -276,7 +277,7 @@ final class Shortcode {
 			'options'      => $options ?: new \stdClass(),
 			'policy'       => [
 				'maxDeclineSwitches' => $max,
-				'switchOn'           => in_array( $atts['switch_on'], [ 'soft', 'fixable', 'all' ], true ) ? $atts['switch_on'] : 'all',
+				'switchOn'           => in_array( $atts['switch_on'], [ 'soft', 'fixable', 'all' ], true ) ? $atts['switch_on'] : 'soft',
 				'lastGatewayDecline' => $atts['last_gateway'] === 'retry' ? 'retry' : 'fail',
 				'switchDelayMs'      => max( 0, (int) $atts['switch_delay'] ),
 			],
