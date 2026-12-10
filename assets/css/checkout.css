@@ -44,6 +44,9 @@
 /* Evervault: card form under the wallets, and its Apple Pay / Google Pay button filling the wallet slot */
 .cpc-box[data-gateway="evervault"] .cpc-evervault { margin-top: 15px; min-height: 120px; }
 .cpc-checkout .cellon-evervault__wallet { width: 100%; min-height: 50px; }
+/* Evervault's Google Pay + Apple Pay together (Chrome, Edge, Firefox on a computer): side by side on their own row
+ * (data-wallets="2" above), one under the other when the row is narrow */
+.cpc-checkout .cpc-wallets[data-wallets="2"]:has(> .cellon-evervault__wallet) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; }
 
 /* Dummy-email A/B test: real email above the card form (matches the BLOX field look) */
 .cpc-email { margin: 0 0 14px; text-align: left; }

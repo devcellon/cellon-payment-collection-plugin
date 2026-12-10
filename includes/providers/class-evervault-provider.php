@@ -17,8 +17,10 @@
  *   data.decline_code; PAYMENT_3DS_FAILED: the bank did not confirm)   409 / 422 THREE_DS_*: the 3DS session cannot be
  *   used, start again   504 = outcome unknown (PAYMENT_RESULT_UNKNOWN: never pay again before it is checked)
  * The API tries the account's processors in turn, so the call has no time limit by default (pay_timeout()).
- * Wallet bodies: "Google Pay through Evervault: funnel integration guide" v0.1 (BACKEND-CONTRACTS.md E2). The payer's
- * email from a wallet's sheet comes as customer_email (Abstract_Provider::customer_email()); wallet has no email key.
+ * Wallet bodies: "Google Pay through Evervault: funnel integration guide" v0.1 (BACKEND-CONTRACTS.md E2).
+ * customer_email (Abstract_Provider::customer_email(); with the 3DS session and the payment alike): the address typed
+ * in the page's email field at Pay, for the card form and the wallets, else the email from a wallet's sheet; none when
+ * it equals `email` (the funnel already has it). wallet has no email key.
  *
  * 3D Secure (Three_Ds_Provider, BACKEND-CONTRACTS.md E3), for a card (the card form's, or Google Pay's card branch):
  * before the payment the browser asks for a 3DS session (POST /payment/first-sale/payments/3ds-session, same body).
@@ -201,6 +203,8 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 		$options = [
 			'theme'        => 'clean',
 			'translations' => $translations,
+			// The detected card brand's icon (Visa, Mastercard…) in the number field as the customer types
+			'icons'        => true,
 			// Evervault's 3DS step: a modal over the page (options of evervault.ui.threeDSecure())
 			'threeDSecure' => (object) [],
 		];
@@ -232,6 +236,15 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 				// with the payment as customer_email (an address typed on the page wins)
 				'applePay'    => [ 'type' => 'plain', 'style' => 'black', 'borderRadius' => 4, 'size' => $size, 'requestPayerDetails' => [ 'email' ] ],
 				'googlePay'   => [ 'type' => 'plain', 'color' => 'black', 'borderRadius' => 4, 'size' => $size, 'allowedAuthMethods' => [ 'PAN_ONLY', 'CRYPTOGRAM_3DS' ], 'emailRequired' => true ],
+				/**
+				 * Apple Pay next to Google Pay in browsers without their own Apple Pay (Chrome, Edge, Firefox on a
+				 * computer): Apple's script shows a QR code and the customer pays on their iPhone. Safari and iPhone
+				 * browsers always get Apple Pay; Android never shows it (Apple's script says unsupported there).
+				 *
+				 * @param bool  $enabled Default true.
+				 * @param array $env
+				 */
+				'applePayOtherBrowsers' => (bool) apply_filters( 'cellon_payment_collection_evervault_apple_pay_other_browsers', true, $env ),
 			];
 		}
 		return $options;

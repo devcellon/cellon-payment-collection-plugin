@@ -27,7 +27,7 @@
  * Keys: Team ID (gateway.teamId) and App ID (gateway.publicKey); wallets: the Evervault merchant (gateway.merchantId,
  * else options.wallets.merchantId).
  * Options (Evervault_Provider::browser_options): theme ("clean"), translations { number, expiry, cvc: { label,
- * placeholder } }, threeDSecure (evervault.ui.threeDSecure options), wallets { containerId, merchantId, transaction
+ * placeholder } }, icons (true: the card brand's icon as the number is typed), threeDSecure (evervault.ui.threeDSecure options), wallets { containerId, merchantId, transaction
  * { amount (price × 100 in every currency: Evervault shows amount / 100, so ¥199 = 19900), currency, country }, locale, applePay {…}, googlePay {…} } (absent: no wallets).
  */
 (function (window, document) {
@@ -242,11 +242,25 @@
                 busy = false;
             }
 
+            /**
+             * The address in the page's email field at this Pay press (the field shows while the funnel has no real
+             * email). ctx.checkout is the copy this mount got, before the customer typed (checkout.js hands the typed
+             * address to the sequence only for the next mount), and core.js startBody sends its customerEmail as
+             * customer_email with the 3DS session and the payment. So it is refreshed here, at every Pay: the card
+             * form's, Google Pay's card branch and the wallet token alike (the typed address wins over a sheet's).
+             */
+            function takeTypedEmail() {
+                var typed = ctx.page && typeof ctx.page.email === "function" ? String(ctx.page.email() || "").trim() : "";
+                if (typed && CP.EMAIL_RE.test(typed) && ctx.checkout) ctx.checkout.customerEmail = typed;
+            }
+
             /* --------------------------------------------------------------- card form */
 
             var themes = (evervault.ui && evervault.ui.themes) || {};
             var formOptions = { translations: settings.translations };
             if (typeof themes[settings.theme] === "function") formOptions.theme = themes[settings.theme]();
+            // The detected card brand's icon in the number field (Evervault's icons: true, or { brand: icon URL })
+            if (settings.icons != null) formOptions.icons = settings.icons;
             var form = evervault.ui.card(formOptions);
             var slot = document.createElement("div");
             slot.className = "cpc-evervault";
@@ -276,6 +290,7 @@
                 }
                 busy = true;
                 events.processing();
+                takeTypedEmail();
                 // The Pay button stays disabled from the 3DS session until the payment's answer
                 return payCard({ card: card }).then(settle).then(release, release);
             }
@@ -283,8 +298,14 @@
             /* ------------------------------------------------ Apple Pay / Google Pay */
 
             /**
-             * Evervault's wallet button in the page's wallet container: Apple Pay where the browser has it, else Google
-             * Pay. Without a merchant, a container, HTTPS or an available wallet the container stays empty.
+             * Evervault's wallet buttons in the page's wallet container:
+             * - Safari, and every browser on iPhone / iPad (they have Apple Pay themselves): Apple Pay.
+             * - Other browsers (Chrome, Edge, Firefox…): Google Pay, and Apple Pay through Apple's own script, which
+             *   Evervault loads. On a computer the customer scans a QR code and pays on their iPhone; on a phone (Android)
+             *   Apple's script answers "unsupported" and only Google Pay shows. wallets.applePayOtherBrowsers false = Google
+             *   Pay only there.
+             * The container's data-wallets = how many buttons show (2: they get their own row, see checkout.css).
+             * Without a merchant, a container, HTTPS or an available wallet the container stays empty.
              */
             function mountWallet() {
                 var wallets = settings.wallets;
@@ -292,81 +313,119 @@
                 var container = wallets && wallets.containerId ? document.getElementById(wallets.containerId) : null;
                 if (!container || !merchantId || !window.isSecureContext || !evervault.transactions || !evervault.ui) return null;
 
-                var apple = "ApplePaySession" in window && !!window.ApplePaySession;
-                var type = apple ? "apple_pay" : "google_pay";
-                var create = apple ? evervault.ui.applePay : evervault.ui.googlePay;
-                if (typeof create !== "function") return null;
+                // Apple's script also defines ApplePaySession in other browsers (marked isNotWebkit): that is not Safari's
+                var nativeApple = !!window.ApplePaySession && !window.ApplePaySession.isNotWebkit;
+                var types = nativeApple ? ["apple_pay"] : wallets.applePayOtherBrowsers === false ? ["google_pay"] : ["google_pay", "apple_pay"];
+                var shown = [];
 
-                var el = document.createElement("div");
-                el.className = "cellon-evervault__wallet";
-                el.id = host.id + "-wallet";
-                var button = null, removed = false;
-
-                function remove() {
-                    if (removed) return;
-                    removed = true;
-                    try { if (button) button.unmount(); } catch (e) { /* ignore */ }
-                    if (el.parentNode) el.parentNode.removeChild(el);
+                function count() {
+                    if (shown.length) container.setAttribute("data-wallets", String(shown.length));
+                    else if (container.removeAttribute) container.removeAttribute("data-wallets");
                 }
 
-                var options = assign({}, apple ? wallets.applePay : wallets.googlePay, {
-                    locale: wallets.locale,
-                    // The customer authorized the payment in the wallet's sheet
-                    process: function (data, helpers) {
-                        var fail = function (message) {
-                            try { if (helpers && typeof helpers.fail === "function") helpers.fail({ message: message }); } catch (e) { /* ignore */ }
-                        };
-                        var payment = walletPayment(type, data);
-                        if (!payment || busy || !live) {
-                            fail("Your payment could not be processed.");
-                            return Promise.resolve();
-                        }
-                        busy = true;
-                        events.processing();
-                        if (payment.branch === "card") {
-                            // Google Pay's card branch: the bank's 3DS window cannot open while the sheet shows (the
-                            // payment would hang), so the sheet closes now and the card is paid on the page like the
-                            // card form's (3DS session → window when asked → payment); the outcome shows on the page
-                            window.setTimeout(function () {
-                                payCard(payment.fields).then(settle).then(release, release);
-                            }, 0);
-                            return Promise.resolve();
-                        }
-                        // Token branch: authenticated in the wallet, no 3DS session; the sheet waits for the answer
-                        return pay(payment.fields).then(function (outcome) {
-                            if (outcome.failure) fail(outcome.failure.message);
-                            // The sheet closes; the outcome goes on on the page (next page or the notice)
-                            Promise.resolve().then(function () { return settle(outcome); }).then(release, release);
-                        });
+                var buttons = [];
+                for (var i = 0; i < types.length; i++) {
+                    var made = mountButton(types[i]);
+                    if (made) buttons.push(made);
+                }
+                if (!buttons.length) return null;
+                return {
+                    destroy: function () {
+                        for (var j = 0; j < buttons.length; j++) buttons[j]();
                     },
-                });
+                };
 
-                try {
-                    var transaction = evervault.transactions.create(assign({}, wallets.transaction, { merchantId: merchantId }));
-                    button = create.call(evervault.ui, transaction, options);
-                } catch (error) {
-                    return null;
-                }
-                if (typeof button.on === "function") {
-                    // This device, browser or account has no such wallet, or the button could not render
-                    button.on("unavailable", remove);
-                    button.on("error", function () { if (!busy) remove(); });
-                }
+                /** One wallet's button; returns its remove(), or null when it cannot be made. */
+                function mountButton(type) {
+                    var apple = type === "apple_pay";
+                    var create = apple ? evervault.ui.applePay : evervault.ui.googlePay;
+                    if (typeof create !== "function") return null;
 
-                function attach() {
-                    if (removed || !live) return;
-                    container.appendChild(el);
-                    try { button.mount("#" + el.id); } catch (e) { remove(); }
+                    var el = document.createElement("div");
+                    el.className = "cellon-evervault__wallet cellon-evervault__wallet--" + (apple ? "apple" : "google");
+                    el.id = host.id + "-wallet-" + (apple ? "apple" : "google");
+                    var button = null, removed = false;
+
+                    function remove() {
+                        if (removed) return;
+                        removed = true;
+                        try { if (button) button.unmount(); } catch (e) { /* ignore */ }
+                        if (el.parentNode) el.parentNode.removeChild(el);
+                        var at = shown.indexOf(el);
+                        if (at !== -1) {
+                            shown.splice(at, 1);
+                            count();
+                        }
+                    }
+
+                    var options = assign({}, apple ? wallets.applePay : wallets.googlePay, {
+                        locale: wallets.locale,
+                        // The customer authorized the payment in the wallet's sheet
+                        process: function (data, helpers) {
+                            var fail = function (message) {
+                                try { if (helpers && typeof helpers.fail === "function") helpers.fail({ message: message }); } catch (e) { /* ignore */ }
+                            };
+                            var payment = walletPayment(type, data);
+                            if (!payment || busy || !live) {
+                                fail("Your payment could not be processed.");
+                                return Promise.resolve();
+                            }
+                            busy = true;
+                            events.processing();
+                            takeTypedEmail();
+                            if (payment.branch === "card") {
+                                // Google Pay's card branch: the bank's 3DS window cannot open while the sheet shows (the
+                                // payment would hang), so the sheet closes now and the card is paid on the page like the
+                                // card form's (3DS session → window when asked → payment); the outcome shows on the page
+                                window.setTimeout(function () {
+                                    payCard(payment.fields).then(settle).then(release, release);
+                                }, 0);
+                                return Promise.resolve();
+                            }
+                            // Token branch: authenticated in the wallet, no 3DS session; the sheet waits for the answer
+                            return pay(payment.fields).then(function (outcome) {
+                                if (outcome.failure) fail(outcome.failure.message);
+                                // The sheet closes; the outcome goes on on the page (next page or the notice)
+                                Promise.resolve().then(function () { return settle(outcome); }).then(release, release);
+                            });
+                        },
+                    });
+
+                    try {
+                        var transaction = evervault.transactions.create(assign({}, wallets.transaction, { merchantId: merchantId }));
+                        button = create.call(evervault.ui, transaction, options);
+                    } catch (error) {
+                        return null;
+                    }
+                    if (typeof button.on === "function") {
+                        // This device, browser or account has no such wallet, or the button could not render
+                        button.on("unavailable", remove);
+                        button.on("error", function () { if (!busy) remove(); });
+                    }
+
+                    function attach() {
+                        if (removed || !live) return;
+                        container.appendChild(el);
+                        shown.push(el);
+                        count();
+                        try {
+                            // Apple Pay's mount is async (it loads Apple's script): a failure there leaves no empty button
+                            var mounting = button.mount("#" + el.id);
+                            if (mounting && typeof mounting.then === "function") mounting.then(null, remove);
+                        } catch (e) {
+                            remove();
+                        }
+                    }
+                    if (apple && typeof button.availability === "function") {
+                        Promise.resolve(button.availability()).then(function (availability) {
+                            if (availability === "unsupported") remove();
+                            else attach();
+                        }, remove);
+                    } else {
+                        attach();
+                    }
+                    return remove;
                 }
-                if (apple && typeof button.availability === "function") {
-                    Promise.resolve(button.availability()).then(function (availability) {
-                        if (availability === "unsupported") remove();
-                        else attach();
-                    }, remove);
-                } else {
-                    attach();
-                }
-                return { destroy: remove };
             }
 
             wallet = mountWallet();
