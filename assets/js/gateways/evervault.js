@@ -27,7 +27,7 @@
  * Keys: Team ID (gateway.teamId) and App ID (gateway.publicKey); wallets: the Evervault merchant (gateway.merchantId,
  * else options.wallets.merchantId).
  * Options (Evervault_Provider::browser_options): theme ("clean"), translations { number, expiry, cvc: { label,
- * placeholder } }, threeDSecure (evervault.ui.threeDSecure options), wallets { containerId, merchantId, transaction
+ * placeholder } }, icons (true: the card brand's icon as the number is typed), threeDSecure (evervault.ui.threeDSecure options), wallets { containerId, merchantId, transaction
  * { amount (price × 100 in every currency: Evervault shows amount / 100, so ¥199 = 19900), currency, country }, locale, applePay {…}, googlePay {…} } (absent: no wallets).
  */
 (function (window, document) {
@@ -259,6 +259,8 @@
             var themes = (evervault.ui && evervault.ui.themes) || {};
             var formOptions = { translations: settings.translations };
             if (typeof themes[settings.theme] === "function") formOptions.theme = themes[settings.theme]();
+            // The detected card brand's icon in the number field (Evervault's icons: true, or { brand: icon URL })
+            if (settings.icons != null) formOptions.icons = settings.icons;
             var form = evervault.ui.card(formOptions);
             var slot = document.createElement("div");
             slot.className = "cpc-evervault";

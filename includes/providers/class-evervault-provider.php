@@ -203,6 +203,8 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 		$options = [
 			'theme'        => 'clean',
 			'translations' => $translations,
+			// The detected card brand's icon (Visa, Mastercard…) in the number field as the customer types
+			'icons'        => true,
 			// Evervault's 3DS step: a modal over the page (options of evervault.ui.threeDSecure())
 			'threeDSecure' => (object) [],
 		];
