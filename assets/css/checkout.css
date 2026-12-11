@@ -48,6 +48,22 @@
  * (data-wallets="2" above), one under the other when the row is narrow */
 .cpc-checkout .cpc-wallets[data-wallets="2"]:has(> .cellon-evervault__wallet) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; }
 
+/* Adyen: Adyen Web's card form (number, expiry, CVC; no name) in the site's look: 48 px fields, visible borders */
+.cpc-box[data-gateway="adyen"] .cpc-adyen { margin-top: 15px; min-height: 150px; }
+.cpc-adyen .adyen-checkout__label__text { color: #121212; font-size: 14px; }
+.cpc-adyen .adyen-checkout__input { height: 48px; border: 1px solid #c9ced4; border-radius: 8px; background: #fff; }
+.cpc-adyen .adyen-checkout__input--focus, .cpc-adyen .adyen-checkout__input:focus-within { border-color: #121212; box-shadow: none; }
+.cpc-adyen .adyen-checkout__input--error { border-color: #eb1c26; }
+.cpc-adyen .adyen-checkout-contextual-text--error, .cpc-adyen .adyen-checkout__error-text { color: #eb1c26; }
+/* The 3DS fingerprint frame: no space, nothing to see */
+.cpc-adyen__action { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+/* The bank's 3DS window over the page (as Evervault's), never wider than the screen */
+.cpc-adyen-3ds { position: fixed; inset: 0; z-index: 100000; display: flex; align-items: center; justify-content: center; padding: 10px; background: rgba(0, 0, 0, .6); }
+.cpc-adyen-3ds__box { position: relative; width: 100%; max-width: 430px; max-height: calc(100vh - 20px); overflow: auto; padding: 36px 10px 10px; background: #fff; border-radius: 12px; box-sizing: border-box; }
+.cpc-adyen-3ds__close { position: absolute; top: 4px; right: 8px; width: 32px; height: 32px; padding: 0; border: 0; background: none; font-size: 28px; line-height: 32px; color: #555; cursor: pointer; }
+.cpc-adyen-3ds .adyen-checkout__threeds2__challenge, .cpc-adyen-3ds .adyen-checkout__iframe--threeDSIframe { max-width: 100%; margin: 0 auto; }
+html.cpc-adyen-3ds-open { overflow: hidden; }
+
 /* Dummy-email A/B test: real email above the card form (matches the BLOX field look) */
 .cpc-email { margin: 0 0 14px; text-align: left; }
 .cpc-email__label { display: block; font-size: 14px; font-weight: 600; color: #121212; margin: 0 0 6px; text-align: left; }

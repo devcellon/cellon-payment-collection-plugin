@@ -21,8 +21,10 @@
  *
  * The browser core decides *which* provider to show next (its failover policy); this class decides
  * whether the server lets a step run. A provider whose payment the API runs in one call (One_Call_Provider,
- * Evervault) goes through pay(), under the same lock and attempt rules; its 3D Secure session (Three_Ds_Provider)
- * comes first, through three_ds_session(), and only that session's payment may name it.
+ * Evervault, Adyen) goes through pay(), under the same lock and attempt rules; its 3D Secure session (Three_Ds_Provider)
+ * comes first, through three_ds_session(), and only that session's payment may name it. A one-call payment may instead
+ * stop for an action the provider's browser SDK runs (Action_Provider, Adyen 3D Secure 2): its result comes back
+ * through confirm, naming the payment's reference, and is answered like the payment itself (pay_answer()).
  *
  * @package Cellon\PaymentCollection
  */
@@ -34,6 +36,7 @@ use Cellon\PaymentCollection\Api\Customer_Api;
 use Cellon\PaymentCollection\Api\Payment_Api;
 use Cellon\PaymentCollection\Flow_Log;
 use Cellon\PaymentCollection\Logger;
+use Cellon\PaymentCollection\Providers\Action_Provider;
 use Cellon\PaymentCollection\Providers\Provider;
 use Cellon\PaymentCollection\Providers\One_Call_Provider;
 use Cellon\PaymentCollection\Providers\Provider_Registry;
@@ -347,76 +350,105 @@ final class Payment_Orchestrator {
 				return $this->wp_error( $three_ds, 'intent' );
 			}
 
+			// A payment that may stop for a provider action (Action_Provider: Adyen 3D Secure) has its reference before
+			// the call: its confirm names it, and a redirect back from the bank finds this checkout by it
+			$reference = $provider instanceof Action_Provider ? $provider->pay_reference( $body ) : null;
+
 			// From here money may move: the attempt is "confirming" until the API answers, so a request that never
 			// finishes leaves it unresolved and the next payment of this checkout checks the quiz result first
 			++$session->intent_count;
-			$session->add_attempt( $slug, $account, null );
+			$session->add_attempt( $slug, $account, $reference );
 			$index = count( $session->attempts ) - 1;
 			$session->set_status( $index, 'confirming' );
 			$this->store->save( $session );
+			if ( $reference !== null ) {
+				$this->store->remember_reference( $slug, $reference, $token );
+			}
 
 			ignore_user_abort( true );
 			$this->store->hold_lock( $token, $this->pay_lock_seconds() );
 
 			$response = $this->api->pay( $slug, $body, $provider->pay_timeout() );
-
-			if ( $response->is_success() ) {
-				$data   = $response->data_array();
-				$action = $provider->pay_action( $data );
-				if ( is_wp_error( $action ) ) {
-					$session->set_status( $index, 'failed' );
-					$this->store->save( $session );
-					Logger::error( 'pay.unsupported_action', [ 'slug' => $slug, 'next_action' => $data['next_action'] ?? null ] );
-					return $this->wp_error( $action, 'intent' );
-				}
-				if ( $action !== null ) {
-					// Nothing charged yet: the customer authenticates (3DS), then pays again naming that step
-					$session->set_status( $index, 'charged' );
-					$this->store->save( $session );
-					return $this->ok( $action );
-				}
-				// Paid and recorded only with redirect_page. A 200 without it is an unknown outcome (money may have
-				// moved): never recorded as paid and never paid again; the browser checks /status as after a 504
-				if ( ! is_string( $data['redirect_page'] ?? null ) || trim( $data['redirect_page'] ) === '' ) {
-					$session->set_status( $index, 'unknown' );
-					$this->store->save( $session );
-					Logger::error( 'pay.no_redirect_page', [ 'slug' => $slug ] );
-					return $this->error( 504, 'PAYMENT_RESULT_UNKNOWN', __( 'We are checking your payment. Please wait.', 'cellon-payment-collection' ), [ 'stage' => 'confirm' ] );
-				}
-				$session->attempts[ $index ]['reference'] = $provider->intent_reference( $data );
-				$session->set_status( $index, 'succeeded' );
-				$data['reference']       = $session->attempts[ $index ]['reference'];
-				$data['collected_email'] = '';
-				$this->succeed( $session, $context, $slug, $data );
-				return $this->paid_response( $session, $data );
-			}
-
-			if ( $response->is_outcome_unknown() ) {
-				$status = 'unknown';   // 504 PAYMENT_RESULT_UNKNOWN, 5xx or no answer: never pay again before a check
-				$stage  = 'confirm';
-			} elseif ( $response->status === 402 ) {
-				$status = 'failed';    // declined by every processor the API tried: nothing was charged
-				$stage  = 'payment';
-			} else {
-				$status = 'rejected';  // refused before any charge (validation, account …); checked before the next one
-				$stage  = 'intent';
-			}
-			$session->set_status( $index, $status );
-			$this->store->save( $session );
-			Logger::log( 'pay.failed', [ 'slug' => $slug, 'status' => $response->status, 'code' => $response->code, 'stage' => $stage ] );
-
-			$out                          = $this->pass( $response );
-			$out['body']['data']          = (array) ( $out['body']['data'] ?? [] );
-			$out['body']['data']['stage'] = $stage;
-			$decline                      = $response->data_array()['decline_code'] ?? null;
-			if ( is_scalar( $decline ) && preg_match( '/^[A-Za-z0-9_.-]{1,64}$/', (string) $decline ) ) {
-				$out['body']['data']['decline_code'] = (string) $decline;
-			}
-			return $out;
+			return $this->pay_answer( $session, $index, $provider, $context, $slug, $response );
 		} finally {
 			$this->store->unlock( $token );
 			$released = true;
 		}
+	}
+
+	/**
+	 * The API's answer to a one-call payment (pay()), or to the confirm of the action it asked for (settle(),
+	 * Action_Provider: the result of Adyen's 3D Secure step), as the browser gets it:
+	 *   paid                          200 with redirect_page: the sale is recorded
+	 *   the provider's action         200 the provider reads as a step first (pay_action()): nothing recorded yet, the
+	 *                                 attempt waits as "charged"; with the payment's reference for its confirm
+	 *   data.stage payment            402 declined (data.code, data.decline_code)
+	 *   data.stage confirm            unknown (504, 5xx, no answer, or a 200 without redirect_page): verify first
+	 *   data.stage intent             refused before any charge, or an action this plugin cannot run
+	 * After an action ($after_action: the customer already authenticated) only a 402 is a clear outcome: any other
+	 * error may follow a payment the API already ran, so it is unknown and checked before anything else.
+	 *
+	 * @param Provider&One_Call_Provider $provider
+	 * @return array{status:int, body:array<string,mixed>}
+	 */
+	private function pay_answer( Checkout_Session $session, int $index, Provider $provider, Checkout_Context $context, string $slug, Api_Response $response, bool $after_action = false ): array {
+		if ( $response->is_success() ) {
+			$data   = $response->data_array();
+			$action = $provider->pay_action( $data );
+			if ( is_wp_error( $action ) ) {
+				$session->set_status( $index, 'failed' );
+				$this->store->save( $session );
+				Logger::error( 'pay.unsupported_action', [ 'slug' => $slug, 'next_action' => $data['next_action'] ?? ( $data['action']['type'] ?? null ) ] );
+				return $this->wp_error( $action, 'intent' );
+			}
+			if ( $action !== null ) {
+				// Nothing recorded yet: the customer authenticates (3DS), then the browser sends that step's result
+				$session->set_status( $index, 'charged' );
+				$this->store->save( $session );
+				$reference = $session->attempts[ $index ]['reference'] ?? null;
+				if ( $provider instanceof Action_Provider && is_string( $reference ) ) {
+					$action['reference'] = $reference;
+				}
+				return $this->ok( $action );
+			}
+			// Paid and recorded only with redirect_page. A 200 without it is an unknown outcome (money may have
+			// moved): never recorded as paid and never paid again; the browser checks /status as after a 504
+			if ( ! is_string( $data['redirect_page'] ?? null ) || trim( $data['redirect_page'] ) === '' ) {
+				$session->set_status( $index, 'unknown' );
+				$this->store->save( $session );
+				Logger::error( 'pay.no_redirect_page', [ 'slug' => $slug ] );
+				return $this->error( 504, 'PAYMENT_RESULT_UNKNOWN', __( 'We are checking your payment. Please wait.', 'cellon-payment-collection' ), [ 'stage' => 'confirm' ] );
+			}
+			$session->attempts[ $index ]['reference'] = $provider->intent_reference( $data );
+			$session->set_status( $index, 'succeeded' );
+			$data['reference']       = $session->attempts[ $index ]['reference'];
+			$data['collected_email'] = '';
+			$this->succeed( $session, $context, $slug, $data );
+			return $this->paid_response( $session, $data );
+		}
+
+		if ( $response->is_outcome_unknown() || ( $after_action && $response->status !== 402 ) ) {
+			$status = 'unknown';   // 504 PAYMENT_RESULT_UNKNOWN, 5xx or no answer: never pay again before a check
+			$stage  = 'confirm';
+		} elseif ( $response->status === 402 ) {
+			$status = 'failed';    // declined by every processor the API tried: nothing was charged
+			$stage  = 'payment';
+		} else {
+			$status = 'rejected';  // refused before any charge (validation, account …); checked before the next one
+			$stage  = 'intent';
+		}
+		$session->set_status( $index, $status );
+		$this->store->save( $session );
+		Logger::log( 'pay.failed', [ 'slug' => $slug, 'status' => $response->status, 'code' => $response->code, 'stage' => $stage, 'after_action' => $after_action ] );
+
+		$out                          = $this->pass( $response );
+		$out['body']['data']          = (array) ( $out['body']['data'] ?? [] );
+		$out['body']['data']['stage'] = $stage;
+		$decline                      = $response->data_array()['decline_code'] ?? null;
+		if ( is_scalar( $decline ) && preg_match( '/^[A-Za-z0-9_.-]{1,64}$/', (string) $decline ) ) {
+			$out['body']['data']['decline_code'] = (string) $decline;
+		}
+		return $out;
 	}
 
 	/**
@@ -459,8 +491,11 @@ final class Payment_Orchestrator {
 			} else {
 				$index = $session->find_attempt( $slug, null );
 			}
-			if ( $index === null ) {
-				return $this->error( 409, 'unknown_payment', __( 'This payment does not belong to this checkout. Please reload the page.', 'cellon-payment-collection' ) );
+			// A one-call payment's confirm (Action_Provider: the result of its 3D Secure step) belongs to the payment that
+			// asked for that step and is still waiting for it, never to one that ended
+			$one_call = $operation === 'confirm' && $provider instanceof One_Call_Provider;
+			if ( $index === null || ( $one_call && ( $session->attempts[ $index ]['status'] ?? '' ) !== 'charged' ) ) {
+				return $this->error( 409, 'unknown_payment', __( 'This payment does not belong to this checkout. Please reload the page.', 'cellon-payment-collection' ), $one_call ? [ 'stage' => 'confirm' ] : [] );
 			}
 
 			$account = $this->account( $input );
@@ -478,8 +513,16 @@ final class Payment_Orchestrator {
 
 			$session->set_status( $index, 'confirming' );
 			$this->store->save( $session );
+			if ( $one_call ) {
+				ignore_user_abort( true ); // the answer is recorded even when the browser leaves meanwhile
+			}
 
 			$response = $operation === 'confirm' ? $this->api->confirm( $slug, $body ) : $this->api->charge_token( $slug, $body );
+
+			// Answered like the payment itself: paid, one more action, declined (402) or, for anything else, unknown
+			if ( $one_call ) {
+				return $this->pay_answer( $session, $index, $provider, $context, $slug, $response, true );
+			}
 
 			if ( $response->is_success() ) {
 				$data = $response->data_array();

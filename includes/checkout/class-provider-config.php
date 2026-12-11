@@ -141,6 +141,8 @@ final class Provider_Config {
 				// merchant its Apple Pay / Google Pay need (merchant_id; evervault_merchant_id accepted). All public.
 				'team_id'       => self::clean( $detail['team_id'] ?? null ),
 				'merchant_id'   => self::clean( $detail['merchant_id'] ?? ( $detail['evervault_merchant_id'] ?? null ) ),
+				// Adyen: the account's environment for Adyen Web (test, live, or a live region such as live-us). Public
+				'environment'   => self::environment( $detail['environment'] ?? null ),
 				'_index'        => $index,
 			];
 
@@ -176,7 +178,7 @@ final class Provider_Config {
 
 		$card = in_array( 'solidgate', $names, true ) ? 'solidgate' : 'stripe';
 		$pick = static function ( string $slug, int $index ) {
-			return [ 'slug' => $slug, 'provider_id' => null, 'account_id' => null, 'public_key' => null, 'checkout_mode' => null, 'team_id' => null, 'merchant_id' => null, '_index' => $index ];
+			return [ 'slug' => $slug, 'provider_id' => null, 'account_id' => null, 'public_key' => null, 'checkout_mode' => null, 'team_id' => null, 'merchant_id' => null, 'environment' => null, '_index' => $index ];
 		};
 
 		if ( $registry->is_enabled( $card ) ) {
@@ -253,7 +255,7 @@ final class Provider_Config {
 			if ( ! empty( $entry['checkout_mode'] ) ) {
 				$item['checkout_mode'] = $entry['checkout_mode'];
 			}
-			foreach ( [ 'team_id', 'merchant_id' ] as $key ) {
+			foreach ( [ 'team_id', 'merchant_id', 'environment' ] as $key ) {
 				if ( ! empty( $entry[ $key ] ) ) {
 					$item[ $key ] = $entry[ $key ];
 				}
@@ -272,6 +274,16 @@ final class Provider_Config {
 			return null;
 		}
 		return is_bool( $value ) ? ( $value ? '1' : '0' ) : (string) $value;
+	}
+
+	/**
+	 * An Adyen Web environment (test, live, live-us, live-au, live-apse, live-in, live-nea …), else null.
+	 *
+	 * @param mixed $value
+	 */
+	public static function environment( $value ): ?string {
+		$value = self::clean( $value );
+		return $value !== null && preg_match( '/^(test|live(-[a-z]{2,4})?)$/', strtolower( $value ) ) ? strtolower( $value ) : null;
 	}
 
 	/** API rule: a positive integer, or null for the site's generic settings account. */

@@ -173,6 +173,8 @@
                 // Evervault: Team ID next to the App ID in publicKey, and the merchant its wallets use (all public)
                 if (detail.team_id) gateway.teamId = String(detail.team_id);
                 if (detail.merchant_id) gateway.merchantId = String(detail.merchant_id);
+                // Adyen: the account's Adyen Web environment (test, live, live-us …; public)
+                if (detail.environment) gateway.environment = String(detail.environment);
                 return gateway;
             })
             .filter(function (gateway) { return !!registry[gateway.slug]; })
@@ -266,7 +268,8 @@
 
     /**
      * Loads a provider SDK once per URL. `replace` (a RegExp) removes other scripts of the same SDK first
-     * (PayPal allows one client id per page).
+     * (PayPal allows one client id per page). `integrity`: the file's SRI hash (a pinned SDK version): the browser
+     * refuses a file that differs, and the gateway is skipped as one that could not load.
      */
     CP.loadScript = function (src, opts) {
         opts = opts || {};
@@ -292,6 +295,10 @@
                 script.remove();
                 reject(GatewayError("load", code, message));
             }
+            if (opts.integrity) {
+                script.integrity = opts.integrity;
+                script.crossOrigin = "anonymous";
+            }
             script.src = src;
             script.async = true;
             script.onload = function () {
@@ -304,6 +311,26 @@
             document.head.appendChild(script);
         });
         return pending[src];
+    };
+
+    /** A provider stylesheet, once per URL (with its SRI hash when given). Resolves when loaded; never rejects. */
+    CP.loadStyle = function (href, opts) {
+        opts = opts || {};
+        var links = Array.prototype.slice.call(document.querySelectorAll("link[rel=stylesheet]"));
+        if (links.some(function (link) { return link.href === href; })) return Promise.resolve();
+        if (pending[href]) return pending[href];
+        pending[href] = new Promise(function (resolve) {
+            var link = document.createElement("link");
+            link.rel = "stylesheet";
+            if (opts.integrity) {
+                link.integrity = opts.integrity;
+                link.crossOrigin = "anonymous";
+            }
+            link.href = href;
+            link.onload = link.onerror = function () { delete pending[href]; resolve(); };
+            document.head.appendChild(link);
+        });
+        return pending[href];
     };
 
     /* ---------------------------------------------------------- failover policy */

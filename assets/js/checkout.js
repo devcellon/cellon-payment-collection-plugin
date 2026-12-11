@@ -512,8 +512,13 @@
             say(messages.processing, "success");
             preloader(site, true);
             var resumeClient = CP.restClient(resume.rest);
-            resumeClient.provider(resume.provider, "confirm", resumeDef.resume.body(resume.reference)).then(function (data) {
-                succeed({ gateway: resume.provider, accountId: null, data: data }, resumeClient);
+            var resumeBody = resumeDef.resume.body(resume.reference) || {};
+            // The account the payment was made on (the server's record of it)
+            if (resume.account != null && resumeBody.payment_provider_detail_id === undefined) resumeBody.payment_provider_detail_id = CP.detailId(resume.account);
+            resumeClient.provider(resume.provider, "confirm", resumeBody).then(function (data) {
+                // Only a recorded sale ends the checkout here (never, e.g., one more provider step)
+                if (!data || data.paid !== true) throw CP.ApiError(messages.next_gateway, 0, "not_paid", data);
+                succeed({ gateway: resume.provider, accountId: resume.account != null ? String(resume.account) : null, data: data }, resumeClient);
             }).catch(function (error) {
                 preloader(site, false);
                 analytics.failed(resume.provider);

@@ -420,17 +420,21 @@ final class Shortcode {
 			$status    = (string) ( $return['status'] ?? '' );
 			$reference = (string) ( $return['reference'] ?? '' );
 			$token     = $reference !== '' ? $this->store->token_for_reference( $slug, $reference ) : null;
-			if ( $token === null || ! $this->store->load( $token ) ) {
+			$session   = $token !== null ? $this->store->load( $token ) : null;
+			if ( ! $session ) {
 				if ( $status === 'failed' ) {
 					$failed = [ 'status' => 'failed', 'provider' => $slug ];
 				}
 				continue;
 			}
+			// The account the payment was made on: its confirm must name it (Checkout_Session::account_allowed())
+			$index = $session->find_attempt( $slug, $reference );
 			return [
 				'rest'      => rest_url( Rest_Controller::NAMESPACE_V1 . '/checkouts/' . $token ),
 				'provider'  => $slug,
 				'reference' => $reference,
 				'status'    => $status,
+				'account'   => $index !== null ? $session->attempts[ $index ]['account_id'] : null,
 			];
 		}
 		return $failed;
