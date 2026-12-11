@@ -6,6 +6,8 @@
  *     as a switch;
  *   - a declined payment moves to the next provider at most `maxDeclineSwitches` times (default 1); after
  *     that the customer stays on the current provider (`lastGatewayDecline` "retry") or the box ends ("fail");
+ *     only a decline that would move on ends it: a card error the customer fixes on the form and a hard
+ *     decline keep the form on the last provider too;
  *   - an unclear outcome asks the server (`verifyPayment`) before anything else, every `verifyPollMs` until it knows
  *     (the API may still be running the payment); not paid, or still unknown after `verifyMaxMs`, goes to
  *     `onVerifyEnd` (the checkout page reloads);
@@ -298,17 +300,23 @@
         // Another gateway may still be tried (switch budget left, no hard decline before)
         var maxSwitches = this.opts.maxDeclineSwitches == null ? 1 : this.opts.maxDeclineSwitches;
         var canMoveOn = this.state.canSwitch && activeIndex + 1 < gateways.length && this.declineSwitches < maxSwitches;
+        // A decline that moves on (switch_on) with no provider left to move to
+        var noneLeft = false;
         if (decision === "next_gateway" && failure.stage === "payment") {
             if (canMoveOn) this.declineSwitches++;
-            else decision = "retry_same";
+            else {
+                decision = "retry_same";
+                noneLeft = true;
+            }
         }
         // Pay on the last gateway could not start (API / network error, nothing charged): with "retry" its form
         // stays for another try instead of the box ending
         if (decision === "next_gateway" && failure.stage === "intent" && paying && activeIndex + 1 >= gateways.length &&
             this.opts.lastGatewayDecline === "retry") decision = "retry_same";
-        // Nothing left to try: the box ends instead of mounting the same gateway again
-        var exhausted = this.opts.lastGatewayDecline === "fail" && failure.stage === "payment" &&
-            (decision === "stop" || (decision === "retry_same" && !canMoveOn));
+        // Nothing left to try: the box ends instead of mounting the same gateway again. Only a decline that would have
+        // moved on ends it. A card error the customer fixes on the form (CVC, number, funds …) and a hard decline keep
+        // the form on the last provider as on any other: another card may still pay
+        var exhausted = this.opts.lastGatewayDecline === "fail" && failure.stage === "payment" && noneLeft;
         if (exhausted) decision = "stop";
 
         var attempt = {

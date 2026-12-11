@@ -31,6 +31,8 @@
  *   switch_on      all | fixable | soft   which declines move to the next provider: soft = only those
  *                                     another acquirer may approve (core.js CP.decide)   default soft
  *   last_gateway   fail | retry       failure on the last provider           default fail
+ *                  (only a decline that would move on; a card error the customer fixes and a hard
+ *                  decline keep the form on every provider)
  *   max_switches   gateway switches after a declined payment. Empty = every card gateway once
  *                  (Stripe → BridgerPay → Solidgate); after the last one the box ends (last_gateway).
  *                  1 = one fallback only                                           default empty
