@@ -202,6 +202,9 @@
         /** Handed to every gateway's mount context. */
         var page = {
             email: typedEmail,
+            // The page's email check (with its error message), for a gateway whose form can submit without the
+            // page's Pay button (Adyen Drop-in: Enter in the card form)
+            emailOk: function () { return emailOk(true); },
             reportEmail: function (address) {
                 reportedEmail = address || "";
                 var trimmed = reportedEmail.trim();
@@ -512,18 +515,40 @@
             say(messages.processing, "success");
             preloader(site, true);
             var resumeClient = CP.restClient(resume.rest);
-            var resumeBody = resumeDef.resume.body(resume.reference) || {};
-            // The account the payment was made on (the server's record of it)
-            if (resume.account != null && resumeBody.payment_provider_detail_id === undefined) resumeBody.payment_provider_detail_id = CP.detailId(resume.account);
-            resumeClient.provider(resume.provider, "confirm", resumeBody).then(function (data) {
+            var resumeAccount = resume.account != null ? String(resume.account) : null;
+            // The gateway's confirm fields, or a promise of them (Adyen finishes its session in Adyen Web first)
+            Promise.resolve().then(function () {
+                return resumeDef.resume.body(resume.reference, options[resume.provider] || {});
+            }).then(function (body) {
+                var resumeBody = body || {};
+                // The account the payment was made on (the server's record of it)
+                if (resume.account != null && resumeBody.payment_provider_detail_id === undefined) resumeBody.payment_provider_detail_id = CP.detailId(resume.account);
+                return resumeClient.provider(resume.provider, "confirm", resumeBody);
+            }).then(function (data) {
                 // Only a recorded sale ends the checkout here (never, e.g., one more provider step)
                 if (!data || data.paid !== true) throw CP.ApiError(messages.next_gateway, 0, "not_paid", data);
-                succeed({ gateway: resume.provider, accountId: resume.account != null ? String(resume.account) : null, data: data }, resumeClient);
+                succeed({ gateway: resume.provider, accountId: resumeAccount, data: data }, resumeClient);
             }).catch(function (error) {
+                cleanUrl();
+                // The gateway cannot tell whether the provider took the money (Adyen: this tab did not open the session):
+                // never a new payment first. The provider's webhook records it; the server is asked until it knows
+                if (error && error.isGatewayError && error.code === "outcome_unknown") {
+                    say(messages.verify || CP.defaultMessages.verify, "success");
+                    var until = Date.now() + (config.verifyMaxMs || 150000);
+                    var ask = function () {
+                        return resumeClient.status().catch(function () { return null; }).then(function (data) {
+                            if (data && data.paid === true) return succeed({ gateway: resume.provider, accountId: resumeAccount, data: data }, resumeClient);
+                            if (Date.now() < until) return CP.wait(5000).then(ask);
+                            verifyEnded(null);
+                        });
+                    };
+                    return ask();
+                }
                 preloader(site, false);
                 analytics.failed(resume.provider);
-                cleanUrl();
-                say(error && error.message);
+                // A decline the gateway reports itself (Adyen: refused after the bank's page): the customer may pay again
+                var notice = error && error.isGatewayError && error.stage === "payment" ? CP.declineNotice(error) : "";
+                say(notice ? messages[notice] || CP.defaultMessages[notice] : error && error.message);
                 mountAll();
             });
             return;

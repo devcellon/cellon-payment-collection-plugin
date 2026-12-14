@@ -207,18 +207,53 @@ final class Shortcode {
 		];
 
 		$session = $this->store->create( $context );
-		$this->assets->enqueue( self::messages( $atts['locale'] ) );
+		$resume  = $flow === 'cross-sale' ? null : $this->resume();
+		$this->assets->enqueue( self::messages( $atts['locale'] ), $this->gateway_scripts( $flow, $context, $atts, $resume ) );
 
 		return $flow === 'cross-sale'
 			? $this->cross_sale_markup( $session->token, $atts, $profile )
-			: $this->first_sale_markup( $session->token, $context, $atts, $profile );
+			: $this->first_sale_markup( $session->token, $context, $atts, $profile, $resume );
 	}
 
 	/**
-	 * @param array<string,string> $atts
-	 * @param array<string,mixed>  $profile
+	 * Gateway files this checkout needs: the card chain, the direct providers it shows, and the provider a
+	 * redirect (3DS, Alipay) came back from. The cross-sale charges on the server and mounts none.
+	 *
+	 * @param array<string,string>     $atts
+	 * @param array<string,mixed>|null $resume
+	 * @return string[] Provider slugs.
 	 */
-	private function first_sale_markup( string $token, Checkout_Context $context, array $atts, array $profile ): string {
+	private function gateway_scripts( string $flow, Checkout_Context $context, array $atts, ?array $resume ): array {
+		$slugs = [];
+		if ( $flow !== 'cross-sale' ) {
+			$entries = $context->providers->chain;
+			if ( $atts['direct'] !== 'hide' ) {
+				$entries = array_merge( $entries, $context->providers->direct );
+			}
+			$slugs = array_column( $entries, 'slug' );
+			if ( ! empty( $resume['provider'] ) ) {
+				$slugs[] = (string) $resume['provider'];
+			}
+		}
+		/**
+		 * Gateway files a checkout loads (by provider slug). A site that inserts checkouts later
+		 * (window.cellonPaymentCollectionMount) can return every enabled slug here.
+		 *
+		 * @param string[]             $slugs
+		 * @param string               $flow    first-sale | cross-sale
+		 * @param Checkout_Context     $context
+		 * @param array<string,string> $atts
+		 */
+		$slugs = (array) apply_filters( 'cellon_payment_collection_gateway_scripts', $slugs, $flow, $context, $atts );
+		return array_values( array_unique( array_map( 'strval', $slugs ) ) );
+	}
+
+	/**
+	 * @param array<string,string>     $atts
+	 * @param array<string,mixed>      $profile
+	 * @param array<string,mixed>|null $resume The redirect this page came back from (resume()).
+	 */
+	private function first_sale_markup( string $token, Checkout_Context $context, array $atts, array $profile, ?array $resume ): string {
 		$this->rendered++;
 		$theme_ids = $atts['theme_ids'] === '1' && $this->rendered === 1;
 		$uid       = 'cpc' . $this->rendered;
@@ -297,7 +332,7 @@ final class Shortcode {
 				'preloader'    => $profile['preloader'],
 				'ids'          => $ids,
 			],
-			'resume'       => $this->resume(),
+			'resume'       => $resume,
 		];
 
 		$pay_class = $atts['pay_class'] !== '' ? $atts['pay_class'] : (string) $profile['pay_class'];

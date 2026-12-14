@@ -230,52 +230,25 @@ Requests to the backend:
 
 ---
 
-## A. Adyen: built in the plugin (2026-12-11), API side to build. Proposed contract: change it with the backend
+## A. Adyen: Sessions flow, as the Nexus guide v0.1 describes it (built in the plugin 2026-12-11)
 
-**Choice: Adyen Web v6 Card Component, Advanced flow** (Nexus calls `/payments` and `/payments/details`). Not Drop-in: it draws its own list of methods and its own Pay button, which would duplicate the page's wallets / PayPal row and cannot take part in the card chain (one provider's form in the box, the next one on a decline). Not the Sessions flow: the browser would pay Adyen directly, Nexus would learn the outcome only from a webhook (no synchronous `redirect_page`, no refusal reason for the decline rules). With the Advanced flow every payment goes through WordPress and Nexus, like Evervault, and the answer says paid / declined (with the reason) / 3DS step at once.
+The API is the backend's "Adyen checkout: funnel integration guide" v0.1 (IQTEST-1850, Nexus / Vault branch `IQTEST_1850_Adyen_integration`, not deployed yet). The plugin follows it: Adyen Web v6 (the Card, Apple Pay and Google Pay components) takes the payment in the page with a session Nexus opens. The plugin has no Adyen API key and no merchant account. This section lists what the plugin sends, and what it needs that the guide does not say yet (A7).
 
-The page collects **card number, expiry and CVC only: no cardholder name, no billing address**. The card reaches WordPress and Nexus only as Adyen's client-side-encrypted values; the plugin refuses anything that looks like a plain card value. The plugin has no Adyen API key and no merchant account: only the client key.
-
-- **A1. Provider list entry.** `payment_provider_slug: "adyen"`, `payment_provider_detail_id`, **`public_key` = the account's client key** (`test_…` / `live_…`), optional **`environment`**: `test`, `live` (Europe), or the live region `live-us` / `live-au` / `live-apse` / `live-in` / `live-nea`. Without it: `test` for a `test_` key, `live` for a `live_` key. In Adyen's Customer Area the client key's **allowed origins** must list every site origin (`https://iqpro.ai`, staging, `https://iqpro.local` for local tests).
-- **A2. Payment.** `POST /payment/first-sale/payments/initiate` (R):
-
-  | Field | |
-  | --- | --- |
-  | `payment_provider_slug`, `payment_provider_detail_id`, `email`, `quiz_result_id`, `user_on_iqbooster`, `prc_id`, `pricing_discount` (+ `ab_testing_price_category`, `customer_email` when set) | as for every gateway |
-  | `payment_method` | Adyen's `paymentMethod` as the Card Component gives it: `{ type: "scheme", encryptedCardNumber, encryptedExpiryMonth, encryptedExpiryYear, encryptedSecurityCode?, brand?, checkoutAttemptId? }`. Pass it to `/payments` unchanged |
-  | `browser_info` | Adyen's `browserInfo` (acceptHeader, colorDepth, language, javaEnabled, screenHeight, screenWidth, userAgent, timeZoneOffset): required for 3DS2 in a browser |
-  | `risk_data` | `{ clientData }`, Adyen's device fingerprint, when the SDK made one: send it as `riskData` |
-  | `origin` | the page's origin (`https://iqpro.ai`): Adyen's 3DS2 runs in it; must be exact, no path |
-  | `return_url` | the checkout page, with `cpc_adyen=<reference>` (the plugin's): where the bank sends the customer back. Send it unchanged as `returnUrl` |
-
-  What only Nexus adds to `/payments` (Checkout API **v69 or later**, which Adyen Web v6 requires): `merchantAccount`, `amount` (its own price, minor units), `reference` (its merchant reference), `channel: "Web"`, `shopperInteraction: "Ecommerce"`, `authenticationData.threeDSRequestData.nativeThreeDS: "preferred"` (3DS2 in the page; without it every 3DS goes through a redirect), `shopperIP` (the `x-forwarded-for` / `ip_address` header), **`shopperEmail`**: `customer_email` when present, else `email` unless it is the funnel's dummy address (Visa needs an email or a phone for 3DS2), `shopperReference` (stable per customer) with `storePaymentMethod: true` and `recurringProcessingModel` (`Subscription` for renewals; see A5), and an `Idempotency-Key` header per attempt.
-
-  Answers:
-
-  | Adyen `resultCode` | Answer to WordPress |
-  | --- | --- |
-  | `Authorised` | **200 with `redirect_page`** after recording the sale; please add `psp_reference`. A 200 without `redirect_page` is an unknown outcome for the plugin (504 to the browser, then it checks the quiz result) |
-  | `IdentifyShopper`, `ChallengeShopper`, `RedirectShopper` | **200 with `action`** = Adyen's `action` object unchanged, and `result_code`. Nothing recorded yet. Keep Adyen's `pspReference` / your reference with the quiz result so A3 can find it |
-  | `Refused` | **402**: `data.code` = one of the shared decline kinds (A6), `data.decline_code` = `adyen_<refusalReasonCode>`, `data.refusal_reason` = Adyen's text |
-  | `Cancelled` | 402 `PAYMENT_DECLINED` |
-  | `Error`, `Pending`, `Received`, timeout | **504 `PAYMENT_RESULT_UNKNOWN`**: the plugin never lets the customer pay again before the quiz result says not paid; settle it from the webhook (A5) |
-  | refused before Adyen ran (validation, account …) | 4xx as today (nothing charged; the chain moves on) |
-
-- **A3. Result of the 3DS step.** `POST /payment/first-sale/payments/confirm` (R) with `payment_provider_slug`, `payment_provider_detail_id`, `quiz_result_id`, `user_on_iqbooster`, `prc_id`, `pricing_discount` and **`details`** = Adyen's `details` unchanged (`{ threeDSResult }` from the page, or `{ redirectResult }` after a redirect), plus `payment_data` when Adyen's action had `paymentData`. Nexus calls `/payments/details` with them and answers **exactly as A2**: paid (200 + `redirect_page`), one more action (a fingerprint can be followed by a challenge), 402 with the decline kind, or 504. After this step the plugin treats **every** answer other than paid, an action or a 402 as unknown (the customer already authenticated, so it never lets them pay again before the quiz result is checked).
-- **A4. 3D Secure, who does what.** The plugin runs Adyen's actions with Adyen Web: the fingerprint in a hidden frame, the challenge in a modal over the page; a `redirect` action leaves the page and comes back to `return_url` with `redirectResult` added by Adyen, and the plugin sends it in A3. A customer who closes the challenge modal makes no further call: the payment stays unauthorised at Adyen and expires (nothing charged), and the form stays for another try. Nexus decides whether 3DS is asked for (Adyen's dynamic 3DS rules in the Customer Area, or `authenticationData.attemptAuthentication`).
-- **A5. Cross sale, second split, renewals, webhooks: the backend's.** The page takes only the first sale. Store the card for later merchant-initiated charges: `shopperReference` + `storePaymentMethod: true` + `recurringProcessingModel` on the first `/payments`, and keep `additionalData.tokenization.storedPaymentMethodId` from the authorised answer (or the `RECURRING_CONTRACT` webhook). The Offer page's cross sale (`/payment/cross-sale/payments/confirm`) then charges that stored method (`shopperInteraction: "ContAuth"`). Subscribe to the `AUTHORISATION` webhook (HMAC-verified) to settle answers that were unknown (A2 `Pending` / timeout) so the plugin's status check finds the sale.
-- **A6. Decline kinds** (`data.code` on a 402, as for Evervault; `CellonPC.decide` acts on them). Proposed mapping of Adyen's `refusalReasonCode`; the plugin applies the same mapping itself when `data.code` is only the generic `PAYMENT_DECLINED` and `decline_code` is `adyen_<code>`:
-
-  | `data.code` | Adyen refusalReasonCode | The page does |
-  | --- | --- | --- |
-  | `PAYMENT_HARD_DECLINED` | 14 Acquirer Fraud, 20 FRAUD, 22 FRAUD-CANCELLED, 25 Restricted Card, 26 Revocation Of Auth, 31 Issuer Suspected Fraud | stop: "contact your bank or use another card", no other gateway |
-  | `PAYMENT_BLOCKED` | 5 Blocked Card, 46 blocked to prevent excessive retry fees | stop |
-  | `PAYMENT_DECLINED_FUNDS` | 12 Not enough balance, 28 / 29 withdrawal amount / count exceeded | same form |
-  | `PAYMENT_3DS_FAILED` | 11 3D Not Authenticated, 38 Authentication required, 42 3DS Authentication Error | same form, "Your bank did not confirm the payment" |
-  | `PAYMENT_DECLINED` + `decline_code` `adyen_6` / `adyen_8` / `adyen_24` | Expired Card, Invalid Card Number, CVC Declined | same form (the customer fixes the card) |
-  | `PAYMENT_DECLINED` | everything else (2 Refused, 4 Acquirer Error, 9 Issuer Unavailable, 27 Declined Non Generic …) | next card gateway, if any |
-
-- **A7. Testing.** Adyen test cards (Adyen's "Test card numbers" page, 3D Secure 2 section) on a test merchant account and a `test_` client key whose allowed origins include `https://iqpro.local`. Until the API serves the slug, a quiz result that lists `adyen` makes the payment fail as an intent (nothing charged) and the chain moves on.
+- **A1. Provider list entry.** `payment_provider_slug: "adyen"`, `payment_provider_detail_id`, `public_key` = the account's client key (the initiate's `clientKey` wins). The client key's **allowed origins** must list every site origin (`https://iqpro.ai`, staging, `https://iqpro.local` for local tests).
+- **A2. Initiate, when the Adyen form loads** (R). The shared fields (`email`, `quiz_result_id`, `user_on_iqbooster`, `prc_id`, `pricing_discount`, `ab_testing_price_category` when set), `customer_email` when the page's email field already holds an address, **`return_url`** = the checkout page without query and fragment, **`shopper_locale`** = the page's Adyen locale (`ja-JP`, `en-US` …). The browser gets only `session { id, sessionData }`, `clientKey`, `environment`, `amount`, `countryCode`, `shopperLocale`, `google_pay_merchant_id`, `merchant_display_name`, `payment_provider_detail_id` and `apple_pay_recurring`. Any error: nothing charged, the chain moves on silently.
+- **A3. The payment is Adyen Web's.** Apple Pay / Google Pay buttons on top, the card form below (**no cardholder name, no address**, no saved cards), paid with the page's Pay button. When the customer pays, Adyen gets **`shopperEmail`** = the typed address (card) or the wallet sheet's address (Adyen Web `beforeSubmit`; filter `cellon_payment_collection_adyen_shopper_email`).
+- **A4. Confirm, from `onPaymentCompleted`** (R). `session_id`, `session_result`, the shared confirm fields (never `email`) and **`customer_email`**: the typed address for a card, the wallet's for Apple Pay / Google Pay; on dummy-email checkouts only. 200: the next page. Any error (409 `PAYMENT_PENDING` / `AMOUNT_MISMATCH`, 404 `PAYMENT_NOT_SUCCESSFUL` / `PAYMENT_NOT_FOUND`, timeout): the page asks the status (the quiz result) until it is paid or `verifyMaxMs` has passed, never a second payment first.
+- **A5. Refused, Cancelled, Error** (`onPaymentFailed`): no confirm. Adyen gives the page no reason, so the shared rules cannot stop on a hard decline for Adyen: a refusal moves to the next card gateway if there is one, else a fresh form (a new session). `Cancelled` (the bank's step was left), and a refusal right after the bank's own 3-D Secure page (its challenge in the form or a wallet's slot, or a redirect back from it), stay on a fresh form with "Your bank did not confirm the payment": a failed 3-D Secure, as on every other gateway (another gateway would ask the same bank).
+- **A6. Redirect** (some 3-D Secure, wallets): back to `return_url?sessionId=…&redirectResult=…`. The page finishes the session in Adyen Web with what the same tab saved when it opened it, then confirms as A4 on the checkout that opened it. Another tab or browser cannot: it waits for the webhook through the status check.
+- **A7. Open with the backend** (the guide does not say):
+  1. The `/sessions` request with `authenticationData.threeDSRequestData.nativeThreeDS: "preferred"`, so 3-D Secure stays in the page instead of the bank's page.
+  2. Does Adyen use the `shopperEmail` sent at payment time instead of the session's (the placeholder, when the address was typed after the form loaded)? If not, the filter `cellon_payment_collection_adyen_reopen_on_email` (true) opens a new session with `customer_email` whenever the typed address changes (the card form reloads).
+  3. `allowedPaymentMethods` on the session (the plugin also limits Adyen Web to `scheme`, `applepay`, `googlepay`: filter `cellon_payment_collection_adyen_methods`).
+  4. `storePaymentMethodMode: "enabled"` (not `askForConsent`: no "save card" box), `shopperReference`, `recurringProcessingModel`; the stored card must be ready for the cross sale a few seconds after the first sale.
+  5. `apple_pay_recurring` amounts: Apple Pay wants major units ("4.99" for USD); the guide's example is JPY, where both are the same.
+  6. The session's lifetime (Adyen's default is 1 hour): a form opened earlier fails on Pay after that.
+  7. A refusal reason (e.g. from the `AUTHORISATION` webhook), if the hard-decline stop should apply to Adyen too.
+- **A8. Testing.** Adyen test cards on a test merchant account, the test client key's allowed origins with `https://iqpro.local`. Apple Pay needs a public HTTPS domain registered in Adyen with Adyen's file at `/.well-known/apple-developer-merchantid-domain-association` (a deploy on each live domain).
 
 ---
 

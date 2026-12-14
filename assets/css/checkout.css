@@ -48,21 +48,49 @@
  * (data-wallets="2" above), one under the other when the row is narrow */
 .cpc-checkout .cpc-wallets[data-wallets="2"]:has(> .cellon-evervault__wallet) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; }
 
-/* Adyen: Adyen Web's card form (number, expiry, CVC; no name) in the site's look: 48 px fields, visible borders */
-.cpc-box[data-gateway="adyen"] .cpc-adyen { margin-top: 15px; min-height: 150px; }
+/* Adyen: Adyen Web's card form alone in its box (number, expiry, CVC, no name) in the site's look: 48 px fields,
+ * visible borders. Its Apple Pay / Google Pay buttons fill the wallet slot like Evervault's: side by side on their own
+ * row when both show, one under the other when the row is narrow; above the card form on a page without a slot */
+/* Right under the page's email field (its own margin is the gap); labels and hints on the left even where the theme
+ * centres the checkout (iqpro's payment dialog) */
+.cpc-box[data-gateway="adyen"] .cpc-adyen { margin-top: 0; min-height: 150px; text-align: start; }
+.cpc-checkout .cellon-adyen__wallet { width: 100%; min-height: 50px; }
+.cpc-checkout .cellon-adyen__wallet .adyen-checkout__paywithgoogle { height: 50px; }
+/* Google's button as tall as Apple Pay's and PayPal's (50 px), the same corners, no grey outline: the themes size
+ * Stripe's Google Pay in #gpay_btn (iqpro: 55 px, 6 px corners, its card-info iframe 7 px lower) */
+.cpc-checkout .cellon-adyen__wallet :is(button.gpay-button, .gpay-card-info-container, .gpay-card-info-animation-container, .gpay-card-info-placeholder-container, .gpay-card-info-placeholder-container svg) { height: 50px !important; min-height: 0 !important; }
+.cpc-checkout .cellon-adyen__wallet button.gpay-button { border-radius: 4px !important; }
+.cpc-checkout .cellon-adyen__wallet button.gpay-button:not(:focus-visible) { outline: 0 !important; }
+.cpc-checkout .cellon-adyen__wallet .gpay-card-info-iframe { top: 0 !important; }
+.cpc-checkout .cellon-adyen__wallet apple-pay-button { --apple-pay-button-border-radius: 4px; }
+.cpc-checkout :is(.cpc-wallets, .cpc-adyen__wallets)[data-wallets="2"]:has(> .cellon-adyen__wallet) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; }
+.cpc-checkout .cpc-adyen__wallets { margin: 0 0 15px; }
+.cpc-checkout .cpc-adyen__wallets:not([data-wallets]) { display: none; }
+/* A wallet payment the bank checks (3-D Secure) shows the bank's page as a popup: Adyen draws it in that wallet's slot,
+ * in place of the button; adyen.js marks the slot (--bank) and lifts it into the browser's top layer (popover), so no
+ * dialog or fixed header covers it. A dark layer over the whole page, the bank's page centred on it (safely: a page
+ * taller than the screen scrolls from its top). Without popover support the class alone makes it a fixed layer. */
+.cpc-checkout .cellon-adyen__wallet.cellon-adyen__wallet--bank { position: fixed; inset: 0; z-index: 2147483000; display: flex; width: auto; max-width: none; height: auto; min-height: 0; margin: 0; padding: 16px; border: 0; background: rgba(18, 18, 18, .6); overflow: auto; color: inherit; }
+.cpc-checkout .cellon-adyen__wallet.cellon-adyen__wallet--bank .adyen-checkout__threeds2__challenge { flex: 0 0 auto; margin: auto; background: #fff; border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, .35); }
+/* After the bank's step (paid, refused or left): the slot holds only the used bank page until the form reloads */
+.cpc-checkout .cellon-adyen__wallet:has(.adyen-checkout__threeds2__challenge):not(.cellon-adyen__wallet--bank) { display: none; }
 .cpc-adyen .adyen-checkout__label__text { color: #121212; font-size: 14px; }
-.cpc-adyen .adyen-checkout__input { height: 48px; border: 1px solid #c9ced4; border-radius: 8px; background: #fff; }
-.cpc-adyen .adyen-checkout__input--focus, .cpc-adyen .adyen-checkout__input:focus-within { border-color: #121212; box-shadow: none; }
-.cpc-adyen .adyen-checkout__input--error { border-color: #eb1c26; }
+/* One border per field, on Adyen's wrapper (it holds the card brand icon too); the input inside has none */
+.cpc-adyen .adyen-checkout__input-wrapper { border: 1px solid #c9ced4; border-radius: 8px; background: #fff; box-shadow: none; }
+.cpc-adyen .adyen-checkout__input-wrapper:hover { border-color: #c9ced4; }
+.cpc-adyen .adyen-checkout__input-wrapper:is(:focus-within, :active, :focus-within:hover) { border-color: #121212; box-shadow: none; }
+.cpc-adyen .adyen-checkout__field--error > :not(.adyen-checkout__label--focused) + .adyen-checkout__input-wrapper:not(:focus-within, :active) { border-color: #eb1c26; }
+.cpc-adyen .adyen-checkout__input { height: 48px; border: 0; background: transparent; }
 .cpc-adyen .adyen-checkout-contextual-text--error, .cpc-adyen .adyen-checkout__error-text { color: #eb1c26; }
-/* The 3DS fingerprint frame: no space, nothing to see */
-.cpc-adyen__action { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-/* The bank's 3DS window over the page (as Evervault's), never wider than the screen */
-.cpc-adyen-3ds { position: fixed; inset: 0; z-index: 100000; display: flex; align-items: center; justify-content: center; padding: 10px; background: rgba(0, 0, 0, .6); }
-.cpc-adyen-3ds__box { position: relative; width: 100%; max-width: 430px; max-height: calc(100vh - 20px); overflow: auto; padding: 36px 10px 10px; background: #fff; border-radius: 12px; box-sizing: border-box; }
-.cpc-adyen-3ds__close { position: absolute; top: 4px; right: 8px; width: 32px; height: 32px; padding: 0; border: 0; background: none; font-size: 28px; line-height: 32px; color: #555; cursor: pointer; }
-.cpc-adyen-3ds .adyen-checkout__threeds2__challenge, .cpc-adyen-3ds .adyen-checkout__iframe--threeDSIframe { max-width: 100%; margin: 0 auto; }
-html.cpc-adyen-3ds-open { overflow: hidden; }
+/* No "All fields are required unless marked otherwise." line: every field here is required (the card form always
+ * draws it; its showFormInstruction option does nothing in Adyen Web 6.50) */
+.cpc-adyen .adyen-checkout-form-instruction { display: none; }
+/* Adyen Web draws the card brands as list items: a theme's list marker (iqpro checkout-v2.css puts a check mark
+ * before every `.card.payment__order ul > li`) must not reach them */
+.cpc-box[data-gateway="adyen"] .cpc-adyen ul > li::before,
+.cpc-checkout .cellon-adyen__wallet.cellon-adyen__wallet ul > li::before { content: none; display: none; }
+/* The bank's 3-D Secure challenge (in the card form, or in a wallet's slot): centred, never wider than the screen */
+:is(.cpc-adyen, .cpc-checkout .cellon-adyen__wallet) :is(.adyen-checkout__threeds2__challenge, .adyen-checkout__iframe--threeDSIframe) { max-width: 100%; margin: 0 auto; }
 
 /* Dummy-email A/B test: real email above the card form (matches the BLOX field look) */
 .cpc-email { margin: 0 0 14px; text-align: left; }

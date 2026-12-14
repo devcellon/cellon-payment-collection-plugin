@@ -1,35 +1,31 @@
 <?php
 /**
- * Adyen: card form from Adyen Web (v6 Card Component, Advanced flow); the API calls Adyen's /payments and
- * /payments/details. BACKEND-CONTRACTS.md section A (proposed: the Nexus side is not built yet).
+ * Adyen: Adyen Web v6 components on Adyen's Sessions flow, as the Nexus guide "Adyen checkout: funnel integration guide"
+ * (v0.1, IQTEST-1850) describes it. The plugin never calls Adyen and holds no Adyen key: Nexus opens the session, Adyen
+ * Web takes the payment in the page (the card with 3-D Secure, Apple Pay, Google Pay; no cardholder name) and Nexus
+ * reads the result from Adyen itself.
  *
- * The card number, expiry and CVC are typed into Adyen's iframes and reach this site only encrypted (Adyen client-side
- * encryption). The page shows no cardholder name and no billing address. The plugin never calls Adyen itself: no API
- * key, no merchant account here. The browser needs only the account's client key (the provider list's public_key, a
- * public value) and, for a live account outside Europe, its live region (environment).
+ *   intent   POST /payment/first-sale/payments/initiate { payment_provider_slug: "adyen", payment_provider_detail_id,
+ *            email, quiz_result_id, user_on_iqbooster, prc_id, pricing_discount [, ab_testing_price_category]
+ *            [, customer_email], return_url, [shopper_locale] }
+ *              → { session { id, sessionData }, clientKey, environment, amount, countryCode, shopperLocale,
+ *                  google_pay_merchant_id, merchant_display_name, payment_provider_detail_id, apple_pay_recurring }
+ *              400 ADYEN_SUBSCRIPTION_ENGINE_REQUIRED / 404 PRICE_NOT_FOUND: the checkout moves to the next provider
+ *   confirm  POST /payment/first-sale/payments/confirm { payment_provider_slug, payment_provider_detail_id,
+ *            quiz_result_id, user_on_iqbooster, prc_id, pricing_discount [, ab_testing_price_category], session_id,
+ *            session_result [, customer_email] }   (never email: Nexus refuses it with 422)
+ *              → 200 { redirect_page, cross_sale, first_sale_usd_price }: paid and recorded
+ *              409 PAYMENT_PENDING (Adyen has not finished: its webhook records it) or AMOUNT_MISMATCH,
+ *              404 PAYMENT_NOT_SUCCESSFUL / PAYMENT_NOT_FOUND / INVALID_QUIZ_RESULT: the checkout asks /status, never
+ *              pays again first (Payment_Orchestrator::settle(), core.js decide: a confirm error is "verify")
  *
- *   pay      POST /payment/first-sale/payments/initiate  { payment_provider_slug: "adyen", payment_provider_detail_id,
- *            email, quiz_result_id, user_on_iqbooster, prc_id, pricing_discount [, customer_email], payment_method
- *            (Adyen's encrypted card, type "scheme"), browser_info, [risk_data,] origin, return_url }
- *              → Adyen POST /payments (channel Web, native 3DS2: authenticationData.threeDSRequestData.nativeThreeDS
- *                "preferred", shopperEmail, shopperIP, recurring set-up for the cross sale …: the API's part)
- *   confirm  POST /payment/first-sale/payments/confirm   { payment_provider_slug: "adyen", payment_provider_detail_id,
- *            quiz_result_id, user_on_iqbooster, prc_id, pricing_discount, details { threeDSResult | redirectResult },
- *            [payment_data] }   → Adyen POST /payments/details
- * Both answer the same way (Payment_Orchestrator):
- *   200 + redirect_page              paid and recorded
- *   200 + action (+ result_code)     3D Secure first (IdentifyShopper / ChallengeShopper in the page, RedirectShopper to
- *                                    the bank): nothing recorded yet; the browser runs it, then confirms
- *   402 data.code                    declined (Refused): the shared decline kinds PAYMENT_DECLINED, PAYMENT_DECLINED_FUNDS,
- *                                    PAYMENT_HARD_DECLINED, PAYMENT_BLOCKED, PAYMENT_3DS_FAILED; data.decline_code
- *                                    "adyen_<refusalReasonCode>", data.refusal_reason Adyen's text
- *   504 / 5xx / 200 without either   outcome unknown: the checkout asks the server until it knows, never pays again first
- *   other 4xx                        refused before Adyen ran it: nothing charged
+ * The email (dummy-email checkouts): for a card, the address typed in the page's email field; for Apple Pay / Google
+ * Pay, the address of the wallet's sheet. It goes with the intent when the page has it then, to Adyen as shopperEmail
+ * when the customer pays (adyen.js) and with the confirm as customer_email: Nexus saves it on the quiz result and the
+ * cross sale sends it to Adyen.
  *
- * 3D Secure: the API asks Adyen for native 3DS2, so the bank's check runs inside the card box (Adyen Web's threeDS2
- * fingerprint / challenge). Adyen may still send the customer to the bank's page (action type "redirect"): it comes
- * back to return_url, which carries this payment's reference (RETURN_PARAM), and the checkout that made it confirms it
- * (redirect_return(), checkout.js resume).
+ * A redirect (some 3-D Secure, wallets) comes back to return_url with ?sessionId=…&redirectResult=…: the checkout that
+ * opened the session finishes it in Adyen Web and confirms it (redirect_return(), adyen.js resume, checkout.js).
  *
  * @package Cellon\PaymentCollection
  */
@@ -42,9 +38,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-class Adyen_Provider extends Abstract_Provider implements One_Call_Provider, Action_Provider {
+class Adyen_Provider extends Abstract_Provider {
 
-	/** Adyen Web version the page loads, with the SRI hashes of its files (same files on the test and live CDN). */
+	/** Adyen Web version the page loads, with the SRI hashes of its files (the same files on every Adyen CDN region). */
 	const SDK_VERSION = '6.50.0';
 
 	const SDK_INTEGRITY = [
@@ -52,25 +48,28 @@ class Adyen_Provider extends Abstract_Provider implements One_Call_Provider, Act
 		'css' => 'sha384-W9ao7/3YwByi7zD5s3TrezjobOhUUXydTfnzCSPynvloKMbSfQpf4KqAvcrBOtLo',
 	];
 
-	/** Query key of return_url naming the payment: the page finds its checkout by it after a redirect. */
-	const RETURN_PARAM = 'cpc_adyen';
+	/** An Adyen session id ("CS…"). */
+	const SESSION_ID = '/^[A-Za-z0-9_-]{6,128}$/';
 
-	const REFERENCE = '/^[a-f0-9]{32}$/';
+	/** Adyen's opaque session values (sessionData, sessionResult): passed on as Adyen Web gave them. */
+	const OPAQUE = '/^[A-Za-z0-9+\/=_.!*~:@$%-]+$/';
 
-	/**
-	 * Adyen client-side encryption output ("adyenjs_0_1_25$…", or a JWE "eyJ…"): long, from a fixed alphabet, never a
-	 * plain number, so a card number or a raw test value ("test_4111…") is never passed on as encrypted.
-	 */
-	const ENCRYPTED = '/^[A-Za-z0-9+\/=_.$|:-]{32,8000}$/';
+	const MAX_OPAQUE = 32768;
 
-	/** Actions a card payment can ask for. Anything else is a step this plugin cannot run (nothing charged yet). */
-	const ACTIONS = [ 'threeDS2', 'redirect' ];
+	/** Adyen Web environments: test, live (Europe) and the live regions (live-us, live-au, live-apse, live-in, live-nea). */
+	const ENVIRONMENT = '/^(test|live(-[a-z]{2,4})?)$/';
 
-	/** Largest action / details passed on, in bytes of JSON. */
-	const MAX_ACTION_BYTES = 32768;
+	/** An Adyen client key (public): test_… or live_…. */
+	const CLIENT_KEY = '/^(test|live)_[A-Za-z0-9]{8,128}$/';
 
-	/** Card brands the form accepts unless the site says otherwise (cellon_payment_collection_adyen_brands). */
-	const BRANDS = [ 'visa', 'mc', 'amex', 'jcb', 'diners', 'discover' ];
+	/** Payment methods the page shows unless the site says otherwise (Adyen paymentMethod types). */
+	const METHODS = [ 'scheme', 'applepay', 'googlepay' ];
+
+	/** Apple Pay's recurring interval units. */
+	const INTERVAL_UNITS = [ 'minute', 'hour', 'day', 'month', 'year' ];
+
+	/** The page template of the theme's "cancel your subscription" page (Apple Pay's managementURL). */
+	const MANAGEMENT_TEMPLATE = 'page-template/subscription-cancelation.php';
 
 	/** Page language → Adyen Web locale. Adyen ships these; others get English with TEXTS on top. */
 	const LOCALES = [
@@ -99,6 +98,15 @@ class Adyen_Provider extends Abstract_Provider implements One_Call_Provider, Act
 			'cc.cvc.920.amex'                        => 'Masukkan kode keamanan (4 digit di depan kartu)',
 			'cc.cvc.921'                             => 'Masukkan kode keamanan lengkap (3 digit di belakang kartu)',
 			'cc.cvc.921.amex'                        => 'Masukkan kode keamanan lengkap (4 digit di depan kartu)',
+			'cc.num.903'                             => 'Masukkan merek kartu yang didukung',
+			'cc.num.904'                             => 'Jenis kartu ini tidak didukung',
+			'cc.dat.914'                             => 'Kartu akan segera kedaluwarsa',
+			'creditCard.expiryDate.contextualText'   => 'Di bagian depan kartu, format BB/TT',
+			'creditCard.securityCode.contextualText.3digits' => '3 digit di bagian belakang kartu',
+			'creditCard.securityCode.contextualText.4digits' => '4 digit di bagian depan kartu',
+			'creditCard.encryptedCardNumber.aria.iframeTitle'   => 'Nomor kartu',
+			'creditCard.encryptedExpiryDate.aria.iframeTitle'   => 'Tanggal kedaluwarsa',
+			'creditCard.encryptedSecurityCode.aria.iframeTitle' => 'Kode keamanan',
 		],
 		'vi-VN' => [
 			'creditCard.cardNumber.label'            => 'Số thẻ',
@@ -116,6 +124,15 @@ class Adyen_Provider extends Abstract_Provider implements One_Call_Provider, Act
 			'cc.cvc.920.amex'                        => 'Nhập mã bảo mật (4 chữ số ở mặt trước thẻ)',
 			'cc.cvc.921'                             => 'Nhập đầy đủ mã bảo mật (3 chữ số ở mặt sau thẻ)',
 			'cc.cvc.921.amex'                        => 'Nhập đầy đủ mã bảo mật (4 chữ số ở mặt trước thẻ)',
+			'cc.num.903'                             => 'Nhập thẻ thuộc thương hiệu được hỗ trợ',
+			'cc.num.904'                             => 'Loại thẻ này không được hỗ trợ',
+			'cc.dat.914'                             => 'Thẻ sắp hết hạn',
+			'creditCard.expiryDate.contextualText'   => 'Ở mặt trước thẻ, định dạng MM/YY',
+			'creditCard.securityCode.contextualText.3digits' => '3 chữ số ở mặt sau thẻ',
+			'creditCard.securityCode.contextualText.4digits' => '4 chữ số ở mặt trước thẻ',
+			'creditCard.encryptedCardNumber.aria.iframeTitle'   => 'Số thẻ',
+			'creditCard.encryptedExpiryDate.aria.iframeTitle'   => 'Ngày hết hạn',
+			'creditCard.encryptedSecurityCode.aria.iframeTitle' => 'Mã bảo mật',
 		],
 	];
 
@@ -127,159 +144,138 @@ class Adyen_Provider extends Abstract_Provider implements One_Call_Provider, Act
 		return 'Adyen';
 	}
 
-	/** The payment (/payments), then, after a 3D Secure step, its confirm (/payments/details). */
-	public function operations(): array {
-		return [ 'pay', 'confirm' ];
-	}
-
-	/** What the browser may send with the payment (the context fields come from the session). */
+	/** What the browser may send to open the session (the context fields come from the checkout session). */
 	protected function intent_fields(): array {
 		return [
-			'payment_method' => [ 'type' => 'adyen_payment_method', 'required' => true ],
-			// Required by Adyen for 3D Secure 2 in a browser: without it the payment cannot be authenticated
-			'browser_info'   => [ 'type' => 'adyen_browser_info', 'required' => true ],
-			// Adyen's device fingerprint (risk module), when the SDK made one
-			'risk_data'      => [ 'type' => 'adyen_risk_data' ],
+			// The checkout page, without its query: Adyen sends the customer back there after a redirect
+			'return_url'     => [ 'type' => 'adyen_return_url', 'required' => true ],
+			// Adyen Web's language (and Adyen's own pages'); left out = the site's language at Nexus
+			'shopper_locale' => [ 'type' => 'enum', 'values' => array_values( array_unique( self::LOCALES ) ) ],
 		];
 	}
 
-	/** What the browser may send after a 3D Secure step: the payment's reference and the step's result. */
+	/** What the browser may send once Adyen Web reports the payment completed. */
 	protected function confirm_fields(): array {
 		return [
-			'reference'    => [ 'type' => 'string', 'required' => true, 'max' => 32, 'pattern' => self::REFERENCE ],
-			'details'      => [ 'type' => 'adyen_details', 'required' => true ],
-			'payment_data' => [ 'type' => 'string', 'max' => 20000, 'pattern' => '/^[A-Za-z0-9+\/=_.-]+$/' ],
+			'session_id'     => [ 'type' => 'adyen_session_id', 'required' => true ],
+			'session_result' => [ 'type' => 'adyen_opaque', 'required' => true ],
 		];
 	}
 
 	/**
-	 * The payment: the encrypted card, the browser's data for 3D Secure, the page's origin (Adyen's 3DS2 runs in it)
-	 * and return_url, the page the bank sends the customer back to, with this payment's reference.
+	 * The confirm carries the customer's address too (the Nexus guide's customer_email: the card's typed address or the
+	 * wallet's), on checkouts that collect the email only: elsewhere the quiz result's own address stays.
 	 */
-	public function build_intent_body( Checkout_Context $context, array $input, ?int $account_id ) {
-		$body = parent::build_intent_body( $context, $input, $account_id );
-		if ( is_wp_error( $body ) ) {
-			return $body;
-		}
-		$body['origin']     = self::origin();
-		$body['return_url'] = $this->return_url( $input['return_url'] ?? '', bin2hex( random_bytes( 16 ) ) );
-		return $body;
-	}
-
-	/** The reference is the API's business only through return_url: it is not sent on its own. */
 	public function build_confirm_body( Checkout_Context $context, array $input, ?int $account_id ) {
 		$body = parent::build_confirm_body( $context, $input, $account_id );
 		if ( is_wp_error( $body ) ) {
 			return $body;
 		}
-		unset( $body['reference'] );
+		$email = self::real_email( $input['customer_email'] ?? '' );
+		if ( $email !== '' && ! empty( $context->site['collect_email'] ) && strcasecmp( $email, $context->email ) !== 0 ) {
+			$body['customer_email'] = $email;
+		}
 		return $body;
 	}
 
-	public function pay_reference( array $body ): ?string {
-		$query = (string) wp_parse_url( (string) ( $body['return_url'] ?? '' ), PHP_URL_QUERY );
-		parse_str( $query, $args );
-		$reference = $args[ self::RETURN_PARAM ] ?? '';
-		return is_string( $reference ) && preg_match( self::REFERENCE, $reference ) ? $reference : null;
+	/** The Adyen session the intent opened: its confirm and a redirect back name it. */
+	public function intent_reference( array $data ): ?string {
+		$id = is_array( $data['session'] ?? null ) ? ( $data['session']['id'] ?? null ) : null;
+		return is_string( $id ) && preg_match( self::SESSION_ID, $id ) ? $id : null;
 	}
 
 	public function confirm_reference( array $input ): ?string {
-		$reference = $input['reference'] ?? '';
-		return is_string( $reference ) && preg_match( self::REFERENCE, $reference ) ? $reference : null;
-	}
-
-	/** Adyen answers in seconds; a 3D Secure step is the browser's, not this call's. */
-	public function pay_timeout(): int {
-		/**
-		 * Seconds WordPress waits for the API's answer to an Adyen payment. 0 = until it answers.
-		 *
-		 * @param int $seconds
-		 */
-		return max( 0, (int) apply_filters( 'cellon_payment_collection_adyen_timeout', 0 ) );
+		$id = $input['session_id'] ?? null;
+		return is_string( $id ) && preg_match( self::SESSION_ID, $id ) ? $id : null;
 	}
 
 	/**
-	 * A 3D Secure step Adyen asked for: the action goes to the browser as Adyen sent it, with its result code. Paid
-	 * (redirect_page) or no action: null. An action this plugin cannot run: WP_Error (nothing charged).
-	 *
-	 * @return array<string,mixed>|null|\WP_Error
+	 * What Adyen Web needs, checked: the session, the client key and environment (public), the amount and country, the
+	 * wallets' merchant names and Apple Pay's recurring amounts and dates.
 	 */
-	public function pay_action( array $data ) {
-		$action = $data['action'] ?? null;
-		if ( $action === null || $action === [] || ! empty( $data['redirect_page'] ) ) {
-			return null;
+	public function browser_intent_data( array $data ): array {
+		$out     = [];
+		$session = is_array( $data['session'] ?? null ) ? $data['session'] : [];
+		$id      = $session['id'] ?? null;
+		if ( is_string( $id ) && preg_match( self::SESSION_ID, $id ) && self::opaque( $session['sessionData'] ?? null ) ) {
+			$out['session'] = [ 'id' => $id, 'sessionData' => $session['sessionData'] ];
 		}
-		$json = is_array( $action ) ? wp_json_encode( $action ) : false;
-		$type = is_array( $action ) && is_string( $action['type'] ?? null ) ? $action['type'] : '';
-		if ( $json === false || strlen( $json ) > self::MAX_ACTION_BYTES || ! in_array( $type, self::ACTIONS, true ) ) {
-			return new \WP_Error( 'unsupported_next_action', __( 'Your payment could not be processed.', 'cellon-payment-collection' ), [ 'status' => 502 ] );
-		}
-		if ( $type === 'redirect' ) {
-			$url = is_string( $action['url'] ?? null ) ? $action['url'] : '';
-			if ( wp_parse_url( $url, PHP_URL_SCHEME ) !== 'https' ) {
-				return new \WP_Error( 'unsupported_next_action', __( 'Your payment could not be processed.', 'cellon-payment-collection' ), [ 'status' => 502 ] );
+		$patterns = [
+			'clientKey'              => self::CLIENT_KEY,
+			'environment'            => self::ENVIRONMENT,
+			'countryCode'            => '/^[A-Z]{2}$/',
+			'shopperLocale'          => '/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,4})?$/',
+			'google_pay_merchant_id' => '/^[A-Za-z0-9_-]{1,64}$/',
+		];
+		foreach ( $patterns as $key => $pattern ) {
+			if ( is_string( $data[ $key ] ?? null ) && preg_match( $pattern, $data[ $key ] ) ) {
+				$out[ $key ] = $data[ $key ];
 			}
 		}
-		$code = $data['result_code'] ?? ( $data['resultCode'] ?? '' );
-		$code = is_string( $code ) && preg_match( '/^[A-Za-z]{1,40}$/', $code ) ? $code : ( $type === 'redirect' ? 'RedirectShopper' : 'IdentifyShopper' );
-		return [ 'adyen_action' => $action, 'result_code' => $code ];
+		$amount = $data['amount'] ?? null;
+		if ( is_array( $amount ) && is_numeric( $amount['value'] ?? null ) && is_string( $amount['currency'] ?? null ) && preg_match( '/^[A-Z]{3}$/', $amount['currency'] ) ) {
+			$out['amount'] = [ 'value' => (int) $amount['value'], 'currency' => $amount['currency'] ];
+		}
+		$name = is_string( $data['merchant_display_name'] ?? null ) ? trim( sanitize_text_field( $data['merchant_display_name'] ) ) : '';
+		if ( $name !== '' && strlen( $name ) <= 100 ) {
+			$out['merchant_display_name'] = $name;
+		}
+		$recurring = self::apple_pay_recurring( $data['apple_pay_recurring'] ?? null );
+		if ( $recurring !== null ) {
+			$out['apple_pay_recurring'] = $recurring;
+		}
+		$account = $data['payment_provider_detail_id'] ?? null;
+		if ( is_scalar( $account ) && preg_match( '/^\d{1,10}$/', (string) $account ) ) {
+			$out['payment_provider_detail_id'] = (string) $account;
+		}
+		return $out;
 	}
 
-	/** Adyen's pspReference of a paid answer, for analytics (first_sale_fronted). */
-	public function intent_reference( array $data ): ?string {
-		foreach ( [ 'psp_reference', 'pspReference', 'transaction_id', 'charge_id' ] as $key ) {
-			if ( isset( $data[ $key ] ) && is_scalar( $data[ $key ] ) && (string) $data[ $key ] !== '' ) {
-				return (string) $data[ $key ];
-			}
-		}
-		return null;
+	/** The wallet's or the typed address the confirm carried (the server saves it on the customer after the sale). */
+	public function collected_email( array $input ): string {
+		return self::real_email( $input['customer_email'] ?? '' );
 	}
 
 	/**
-	 * Back from the bank's page: ?cpc_adyen=<reference>&redirectResult=… (Adyen appends redirectResult to return_url).
-	 * Without redirectResult the return cannot be confirmed: failed.
+	 * Back from a redirect: ?sessionId=<session>&redirectResult=… (Adyen adds both to return_url). The page finishes
+	 * the session in Adyen Web, then confirms it on the checkout that opened it. Without redirectResult: failed.
 	 */
 	public function redirect_return( array $query ): ?array {
-		$reference = isset( $query[ self::RETURN_PARAM ] ) ? sanitize_text_field( wp_unslash( (string) $query[ self::RETURN_PARAM ] ) ) : '';
-		if ( ! preg_match( self::REFERENCE, $reference ) ) {
+		$id = is_string( $query['sessionId'] ?? null ) ? sanitize_text_field( wp_unslash( $query['sessionId'] ) ) : '';
+		if ( ! preg_match( self::SESSION_ID, $id ) || ! array_key_exists( 'redirectResult', $query ) ) {
 			return null;
 		}
-		$result = isset( $query['redirectResult'] ) ? (string) wp_unslash( (string) $query['redirectResult'] ) : '';
-		return $result !== '' ? [ 'reference' => $reference, 'status' => 'returned' ] : [ 'status' => 'failed' ];
+		$result = is_string( $query['redirectResult'] ) ? wp_unslash( $query['redirectResult'] ) : '';
+		return $result !== '' ? [ 'reference' => $id, 'status' => 'returned' ] : [ 'status' => 'failed' ];
 	}
 
 	/**
-	 * Adyen Web setup: SDK version and hashes, environment ('' = from the client key: test_… → test, live_… → live),
-	 * locale and country, and the Card Component: no name, no address, the site's look, 3DS2 window size.
+	 * Adyen Web setup: SDK version and hashes, locale (and texts Adyen does not ship), the payment methods the page
+	 * shows, the card form (no name, no address, the site's look), the wallet container, Apple Pay's subscription
+	 * texts, and the email rules.
 	 */
 	public function browser_options( array $env ): array {
-		$lang    = (array) ( $env['lang'] ?? [] );
-		$locale  = self::locale( (string) ( $lang['locale'] ?? '' ) );
-		$country = strtoupper( (string) ( $env['country'] ?? '' ) );
+		$lang   = (array) ( $env['lang'] ?? [] );
+		$locale = self::locale( (string) ( $lang['locale'] ?? '' ) );
+		$ids    = (array) ( $env['ids'] ?? [] );
 
 		/**
-		 * Adyen Web environment: '' (default: test for a test_ client key, live for a live_ one) or a live region
-		 * (live-us, live-au, live-apse, live-in, live-nea) for a live account outside Europe. The provider list's
-		 * `environment` wins.
+		 * Payment methods the page shows (Adyen types), among those the Adyen account has: the card (scheme), Apple Pay,
+		 * Google Pay. The card form shows in Adyen's box; the wallets as buttons in the page's wallet container (the
+		 * express row, next to PayPal), or above the card form when the page has none.
 		 *
-		 * @param string $environment
-		 * @param array  $env
+		 * @param string[] $methods
+		 * @param array    $env
 		 */
-		$environment = (string) apply_filters( 'cellon_payment_collection_adyen_environment', '', $env );
+		$methods = array_values( array_filter( (array) apply_filters( 'cellon_payment_collection_adyen_methods', self::METHODS, $env ), static function ( $type ) {
+			return is_string( $type ) && preg_match( '/^[a-z0-9_]{1,40}$/', $type );
+		} ) );
 
 		$card = [
 			'hasHolderName'          => false,
 			'holderNameRequired'     => false,
 			'billingAddressRequired' => false,
 			'showBrandIcon'          => true,
-			'autoFocus'              => true,
-			/**
-			 * Card brands the form accepts (Adyen tx variants). Must be enabled on the Adyen merchant account.
-			 *
-			 * @param string[] $brands
-			 * @param array    $env
-			 */
-			'brands'                 => array_values( (array) apply_filters( 'cellon_payment_collection_adyen_brands', self::BRANDS, $env ) ),
 			// 390 × 400 px (Adyen's default); checkout.css narrows it on small screens
 			'challengeWindowSize'    => (string) apply_filters( 'cellon_payment_collection_adyen_challenge_window', '02', $env ),
 			'placeholders'           => [
@@ -296,13 +292,52 @@ class Adyen_Provider extends Abstract_Provider implements One_Call_Provider, Act
 			],
 		];
 
+		/**
+		 * Apple Pay's subscription sheet (when the initiate returns apple_pay_recurring): the funnel's own texts, in the
+		 * page's language, and the page where the customer manages the subscription. Nexus sends only amounts and dates.
+		 *
+		 * @param array $texts paymentDescription, billingAgreement, trialLabel, regularLabel, managementURL
+		 * @param array $env
+		 */
+		$recurring = (array) apply_filters( 'cellon_payment_collection_adyen_apple_pay_recurring', [
+			'paymentDescription' => __( 'Subscription', 'cellon-payment-collection' ),
+			'billingAgreement'   => '',
+			'trialLabel'         => __( 'Trial', 'cellon-payment-collection' ),
+			'regularLabel'       => __( 'Subscription', 'cellon-payment-collection' ),
+			'managementURL'      => self::management_url(),
+		], $env );
+		$texts = [];
+		foreach ( [ 'paymentDescription', 'billingAgreement', 'trialLabel', 'regularLabel' ] as $key ) {
+			$texts[ $key ] = is_string( $recurring[ $key ] ?? null ) ? sanitize_text_field( $recurring[ $key ] ) : '';
+		}
+		$texts['managementURL'] = is_string( $recurring['managementURL'] ?? null ) ? esc_url_raw( $recurring['managementURL'], [ 'https', 'http' ] ) : '';
+
 		$options = [
-			'sdk'         => [ 'version' => self::SDK_VERSION, 'integrity' => self::SDK_INTEGRITY ],
-			'environment' => preg_match( '/^(test|live(-[a-z]{2,4})?)$/', $environment ) ? $environment : '',
-			'locale'      => $locale,
-			'countryCode' => preg_match( '/^[A-Z]{2}$/', $country ) ? $country : 'US',
-			'card'        => $card,
+			'sdk'               => [ 'version' => self::SDK_VERSION, 'integrity' => self::SDK_INTEGRITY ],
+			'locale'            => $locale,
+			'methods'           => $methods,
+			'card'              => $card,
+			'applePayRecurring' => $texts,
+			/**
+			 * Adyen gets the customer's address (typed for a card, the wallet's) as shopperEmail when they pay: Visa and
+			 * JCB want it for 3-D Secure. false: only the session's address (customer_email at the initiate).
+			 *
+			 * @param bool  $send
+			 * @param array $env
+			 */
+			'shopperEmail'      => (bool) apply_filters( 'cellon_payment_collection_adyen_shopper_email', true, $env ),
+			/**
+			 * true: a new address in the page's email field opens a new session with it (customer_email at the initiate,
+			 * the way the Nexus guide gives Adyen the address); the card form reloads then.
+			 *
+			 * @param bool  $reopen
+			 * @param array $env
+			 */
+			'reopenOnEmail'     => (bool) apply_filters( 'cellon_payment_collection_adyen_reopen_on_email', false, $env ),
 		];
+		if ( ! empty( $ids['wallets'] ) ) {
+			$options['wallets'] = [ 'containerId' => (string) $ids['wallets'] ];
+		}
 		if ( isset( self::TEXTS[ $locale ] ) ) {
 			$options['translations'] = [ $locale => self::TEXTS[ $locale ] ];
 		}
@@ -318,136 +353,94 @@ class Adyen_Provider extends Abstract_Provider implements One_Call_Provider, Act
 	 */
 	protected function clean( $value, array $spec ) {
 		switch ( $spec['type'] ?? '' ) {
-			case 'adyen_payment_method':
-				return self::payment_method( $value );
-			case 'adyen_browser_info':
-				return self::browser_info( $value );
-			case 'adyen_risk_data':
-				return is_array( $value ) && is_string( $value['clientData'] ?? null ) && preg_match( '/^[A-Za-z0-9+\/=_-]{1,20000}$/', $value['clientData'] )
-					? [ 'clientData' => $value['clientData'] ] : null;
-			case 'adyen_details':
-				return self::details( $value );
+			case 'adyen_return_url':
+				return self::return_url( $value );
+			case 'adyen_session_id':
+				return is_string( $value ) && preg_match( self::SESSION_ID, $value ) ? $value : null;
+			case 'adyen_opaque':
+				return self::opaque( $value ) ? $value : null;
 		}
 		return parent::clean( $value, $spec );
 	}
 
-	/**
-	 * The Card Component's paymentMethod as Adyen takes it: type "scheme", the encrypted number, expiry month and
-	 * year, the encrypted CVC (absent for brands without one), the detected brand and Adyen's checkoutAttemptId.
-	 * Nothing else: no holder name (the form has none), never a plain card value.
-	 *
-	 * @param mixed $value
-	 * @return array<string,string>|null
-	 */
-	private static function payment_method( $value ): ?array {
-		if ( ! is_array( $value ) || ( $value['type'] ?? '' ) !== 'scheme' ) {
-			return null;
-		}
-		$out = [ 'type' => 'scheme' ];
-		foreach ( [ 'encryptedCardNumber', 'encryptedExpiryMonth', 'encryptedExpiryYear' ] as $key ) {
-			if ( ! self::encrypted( $value[ $key ] ?? null ) ) {
-				return null;
-			}
-			$out[ $key ] = $value[ $key ];
-		}
-		$cvc = $value['encryptedSecurityCode'] ?? null;
-		if ( $cvc !== null && $cvc !== '' ) {
-			if ( ! self::encrypted( $cvc ) ) {
-				return null;
-			}
-			$out['encryptedSecurityCode'] = $cvc;
-		}
-		if ( is_string( $value['brand'] ?? null ) && preg_match( '/^[a-z0-9_]{1,40}$/', $value['brand'] ) ) {
-			$out['brand'] = $value['brand'];
-		}
-		if ( is_string( $value['checkoutAttemptId'] ?? null ) && preg_match( '/^[A-Za-z0-9_.:-]{1,300}$/', $value['checkoutAttemptId'] ) ) {
-			$out['checkoutAttemptId'] = $value['checkoutAttemptId'];
-		}
-		return $out;
-	}
-
 	/** @param mixed $value */
-	private static function encrypted( $value ): bool {
-		return is_string( $value ) && preg_match( self::ENCRYPTED, $value ) === 1 && ! preg_match( '/^[\d\s]+$/', $value );
+	private static function opaque( $value ): bool {
+		return is_string( $value ) && $value !== '' && strlen( $value ) <= self::MAX_OPAQUE && preg_match( self::OPAQUE, $value ) === 1;
 	}
 
 	/**
-	 * Adyen's browserInfo (state.data.browserInfo): every field Adyen needs for 3D Secure 2 in a browser.
-	 *
-	 * @param mixed $value
-	 * @return array<string,mixed>|null
-	 */
-	private static function browser_info( $value ): ?array {
-		if ( ! is_array( $value ) ) {
-			return null;
-		}
-		$out = [];
-		foreach ( [ 'acceptHeader' => 512, 'language' => 35, 'userAgent' => 1024 ] as $key => $max ) {
-			$text = is_string( $value[ $key ] ?? null ) ? trim( sanitize_text_field( $value[ $key ] ) ) : '';
-			if ( $text === '' || strlen( $text ) > $max ) {
-				return null;
-			}
-			$out[ $key ] = $text;
-		}
-		foreach ( [ 'colorDepth' => [ 1, 64 ], 'screenHeight' => [ 0, 100000 ], 'screenWidth' => [ 0, 100000 ], 'timeZoneOffset' => [ -1440, 1440 ] ] as $key => $range ) {
-			$number = $value[ $key ] ?? null;
-			if ( ! is_numeric( $number ) || (int) $number != $number || (int) $number < $range[0] || (int) $number > $range[1] ) { // phpcs:ignore Universal.Operators.StrictComparisons -- 24 and "24" alike
-				return null;
-			}
-			$out[ $key ] = (int) $number;
-		}
-		$out['javaEnabled'] = ! empty( $value['javaEnabled'] ) && $value['javaEnabled'] !== 'false';
-		return $out;
-	}
-
-	/**
-	 * The 3D Secure step's result (state.data.details of onAdditionalDetails, or the redirect's redirectResult): a few
-	 * short named strings, passed on as Adyen gave them.
-	 *
-	 * @param mixed $value
-	 * @return array<string,string>|null
-	 */
-	private static function details( $value ): ?array {
-		if ( ! is_array( $value ) || ! $value || count( $value ) > 5 ) {
-			return null;
-		}
-		$out = [];
-		foreach ( $value as $key => $item ) {
-			if ( ! is_string( $key ) || ! preg_match( '/^[A-Za-z0-9_]{1,40}$/', $key ) || ! is_string( $item ) || $item === '' || strlen( $item ) > 20000
-				|| ! preg_match( '/^[A-Za-z0-9+\/=_.%~!*:@$-]+$/', $item ) ) { // redirectResult has "!", threeDSResult is base64
-				return null;
-			}
-			$out[ $key ] = $item;
-		}
-		return $out;
-	}
-
-	/** This site's origin (scheme://host[:port]), where Adyen's 3DS2 runs: Adyen needs it without a path. */
-	private static function origin(): string {
-		$parts = wp_parse_url( home_url() );
-		$port  = isset( $parts['port'] ) ? ':' . (int) $parts['port'] : '';
-		return ( $parts['scheme'] ?? 'https' ) . '://' . ( $parts['host'] ?? '' ) . $port;
-	}
-
-	/**
-	 * The page the bank sends the customer back to: the checkout page the browser named (this site only, https on an
-	 * https site), else the home page, with this payment's reference and without an earlier return's parameters.
+	 * The checkout page the browser named: this site only (https on an https site), without query and fragment (the
+	 * Nexus guide: "without the query string"; Adyen adds sessionId and redirectResult to it). null = not usable.
 	 *
 	 * @param mixed $url
 	 */
-	private function return_url( $url, string $reference ): string {
-		$page = home_url( '/' );
-		if ( is_string( $url ) && $url !== '' && strlen( $url ) <= 900 ) {
-			$clean = esc_url_raw( $url, [ 'https', 'http' ] );
-			$parts = wp_parse_url( $clean );
-			$host  = (string) wp_parse_url( home_url(), PHP_URL_HOST );
-			if ( is_array( $parts ) && ! empty( $parts['host'] ) && strcasecmp( $parts['host'], $host ) === 0 && ! isset( $parts['user'] ) && ! isset( $parts['pass'] )
-				&& ( ( $parts['scheme'] ?? '' ) === 'https' || ! is_ssl() ) ) {
-				$page = $clean;
-			}
+	private static function return_url( $url ): ?string {
+		if ( ! is_string( $url ) || $url === '' || strlen( $url ) > 900 ) {
+			return null;
 		}
-		$page = remove_query_arg( [ self::RETURN_PARAM, 'redirectResult' ], $page );
-		return add_query_arg( self::RETURN_PARAM, $reference, $page );
+		$parts = wp_parse_url( esc_url_raw( $url, [ 'https', 'http' ] ) );
+		$site  = wp_parse_url( home_url() );
+		if ( ! is_array( $parts ) || empty( $parts['host'] ) || isset( $parts['user'] ) || isset( $parts['pass'] )
+			|| strcasecmp( $parts['host'], (string) ( $site['host'] ?? '' ) ) !== 0 ) {
+			return null;
+		}
+		$scheme = strtolower( (string) ( $parts['scheme'] ?? '' ) );
+		if ( $scheme !== 'https' && ( $scheme !== 'http' || is_ssl() ) ) {
+			return null;
+		}
+		$port = isset( $parts['port'] ) ? ':' . (int) $parts['port'] : '';
+		return $scheme . '://' . strtolower( $parts['host'] ) . $port . ( $parts['path'] ?? '/' );
+	}
+
+	/**
+	 * Apple Pay's recurring amounts and dates as the initiate gives them (null when this sale starts no subscription):
+	 * regular { amount, start_date, interval_unit, interval_count } and an optional trial { amount, start_date }.
+	 *
+	 * @param mixed $value
+	 * @return array<string,array<string,mixed>>|null
+	 */
+	private static function apple_pay_recurring( $value ): ?array {
+		if ( ! is_array( $value ) || ! is_array( $value['regular'] ?? null ) ) {
+			return null;
+		}
+		$amount = static function ( $item ) {
+			return is_scalar( $item ) && preg_match( '/^\d{1,9}(\.\d{1,3})?$/', (string) $item ) ? (string) $item : null;
+		};
+		$date   = static function ( $item ) {
+			return is_string( $item ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $item ) ? $item : null;
+		};
+		$regular = $value['regular'];
+		$count   = $regular['interval_count'] ?? null;
+		$out     = [
+			'regular' => [
+				'amount'         => $amount( $regular['amount'] ?? null ),
+				'start_date'     => $date( $regular['start_date'] ?? null ),
+				'interval_unit'  => in_array( $regular['interval_unit'] ?? null, self::INTERVAL_UNITS, true ) ? $regular['interval_unit'] : null,
+				'interval_count' => is_numeric( $count ) && (int) $count >= 1 && (int) $count <= 1000 ? (int) $count : null,
+			],
+		];
+		if ( in_array( null, $out['regular'], true ) ) {
+			return null;
+		}
+		$trial = is_array( $value['trial'] ?? null ) ? $value['trial'] : [];
+		if ( $amount( $trial['amount'] ?? null ) !== null && $date( $trial['start_date'] ?? null ) !== null ) {
+			$out['trial'] = [ 'amount' => $amount( $trial['amount'] ), 'start_date' => $trial['start_date'] ];
+		}
+		return $out;
+	}
+
+	/** The theme's "cancel your subscription" page, else the home page. */
+	private static function management_url(): string {
+		$ids = get_posts( [
+			'post_type'   => 'page',
+			'post_status' => 'publish',
+			'numberposts' => 1,
+			'fields'      => 'ids',
+			'meta_key'    => '_wp_page_template', // phpcs:ignore WordPress.DB.SlowDBQuery -- one page, on render
+			'meta_value'  => self::MANAGEMENT_TEMPLATE, // phpcs:ignore WordPress.DB.SlowDBQuery
+		] );
+		$url = $ids ? get_permalink( (int) $ids[0] ) : false;
+		return is_string( $url ) && $url !== '' ? $url : home_url( '/' );
 	}
 
 	/** Adyen Web locale for the page language ('' = English). */

@@ -1,65 +1,40 @@
-/* Cellon Payment Collection: Adyen gateway (Adyen Web v6 Card Component, Advanced flow).
+/* Cellon Payment Collection: Adyen gateway (Adyen Web v6 components, Adyen's Sessions flow).
  *
- * No payment logic here. The card is typed into Adyen's iframes (number, expiry, CVC; no name, no address), so this
- * file only ever holds Adyen's encrypted values. The page's Pay button submits the form; Adyen Web hands over the
- * payment data (onSubmit) and this file sends it once to this plugin (…/providers/adyen/pay). The server makes ONE
- * call to the API, which calls Adyen's /payments (Adyen_Provider, Payment_Orchestrator::pay()). The answer is:
- *   - paid: the checkout goes on to the next page;
- *   - an Adyen action (3D Secure 2): Adyen Web runs it, then its result goes to …/providers/adyen/confirm (the API's
- *     /payments/details), which answers the same way (paid, declined, unknown, or one more action);
- *   - an error whose data.stage says what failed: intent (nothing charged), payment (declined: data.code) or confirm
- *     (unknown: the checkout asks the server until it knows).
+ * As the Nexus guide "Adyen checkout: funnel integration guide" (v0.1) describes it. When the form loads, Nexus opens an
+ * Adyen session (…/providers/adyen/intent → the shared initiate). Adyen Web takes the payment in the page with it: the
+ * card form in this box (number, expiry, CVC; no name, no address; 3-D Secure inside the form when the bank asks) and
+ * the Apple Pay / Google Pay buttons in the page's wallet container, next to PayPal, where Stripe's wallets show (no
+ * container: above the card form). The page never holds an Adyen API key and never claims a result: when Adyen Web
+ * reports the payment completed, its sessionResult goes to …/providers/adyen/confirm and Nexus reads the result from
+ * Adyen itself. If the browser closes first, Adyen's webhook records the sale.
  *
- * 3D Secure 2 (native: in this page, never a new tab):
- *   - fingerprint (IdentifyShopper): a hidden frame next to the form; the customer sees nothing;
- *   - challenge (ChallengeShopper): the bank's window in a modal over the page, like Evervault's 3DS. Closing it ends
- *     this payment without a charge (Adyen authorises only on /payments/details), the form stays for another try;
- *   - redirect (RedirectShopper, Adyen's fallback): the bank's page, then back to this page with ?cpc_adyen=<reference>&
- *     redirectResult=…; checkout.js confirms it on the checkout that made it (resume below).
- * The card form is never replaced by these steps, so after a decline the customer corrects it or tries another card.
+ * Pay: the page's Pay button submits the card (the card form has no pay button); a wallet button pays on its own.
+ * A refusal shows a fresh form (a new session) or the next provider: Adyen tells the page only Refused, Cancelled or
+ * Error, never why, so core.js treats a refusal as one another provider may approve; one right after the bank's
+ * 3-D Secure page is a failed 3-D Secure instead (this form again, see failedCode).
  *
- * Keys: the account's client key (gateway.publicKey, test_… or live_…; public) and environment (gateway.environment,
- * else options.environment, else from the key's prefix: test, or live = Europe; a live account elsewhere needs its
- * region, e.g. live-us). The SDK is pinned (options.sdk.version) with SRI hashes (options.sdk.integrity).
- * Options (Adyen_Provider::browser_options): sdk, environment, locale, countryCode, translations, card (Adyen Card
- * Component configuration: hasHolderName false, styles, placeholders, brands, challengeWindowSize).
+ * Email (dummy-email checkouts): for the card, the page's email field (checked before the card pays); for a wallet,
+ * the address of its sheet. It goes to Adyen as shopperEmail when the customer pays (Visa and JCB want it for 3-D
+ * Secure) and to the confirm as customer_email (Nexus saves it on the quiz result; the cross sale sends it to Adyen).
+ * An address typed before the form loaded is on the session already (customer_email at the initiate).
+ *
+ * Back from a redirect (?sessionId=…&redirectResult=…): resume.body() finishes the session in Adyen Web with what this
+ * tab saved when it opened it, and returns the confirm's fields. Without them (another tab or browser) the page cannot
+ * tell: it waits for the webhook (outcome_unknown), never takes a new payment first.
+ *
+ * Options (Adyen_Provider::browser_options): sdk { version, integrity }, locale, translations, methods, card,
+ * applePayRecurring, shopperEmail, reopenOnEmail, wallets { containerId }.
  */
 (function (window, document) {
     "use strict";
 
     var CP = window.CellonPC;
     var SLUG = "adyen";
-    var STAGES = ["intent", "payment", "confirm"];
-    var CDN = {
-        test: "https://checkoutshopper-test.cdn.adyen.com/checkoutshopper/sdk/",
-        live: "https://checkoutshopper-live.cdn.adyen.com/checkoutshopper/sdk/",
-    };
-    var RETURN_PARAMS = ["cpc_adyen", "redirectResult"];
-
-    /**
-     * Adyen refusalReasonCode → the decline kinds core.js decides on, for an API that sends Adyen's code (data.decline_code
-     * "adyen_<code>") without its own kind. Hard declines stop; card data, funds and 3DS stay on the form; any other
-     * refusal (2 Refused, 4 Acquirer Error, 9 Issuer Unavailable, 27 Do Not Honor …) may move to the next provider.
-     */
-    var REFUSALS = {
-        "5": "payment_blocked",          // Blocked Card
-        "14": "payment_hard_declined",   // Acquirer Fraud
-        "20": "payment_hard_declined",   // FRAUD
-        "22": "payment_hard_declined",   // FRAUD-CANCELLED
-        "25": "payment_hard_declined",   // Restricted Card
-        "26": "payment_hard_declined",   // Revocation Of Auth
-        "31": "payment_hard_declined",   // Issuer Suspected Fraud
-        "46": "payment_blocked",         // blocked by Adyen to prevent excessive retry fees
-        "6": "expired_card",             // Expired Card
-        "8": "invalid_number",           // Invalid Card Number
-        "24": "incorrect_cvc",           // CVC Declined
-        "12": "payment_declined_funds",  // Not enough balance
-        "28": "payment_declined_funds",  // Withdrawal amount exceeded
-        "29": "payment_declined_funds",  // Withdrawal count exceeded
-        "11": "payment_3ds_failed",      // 3D Not Authenticated
-        "38": "payment_3ds_failed",      // Authentication required
-        "42": "payment_3ds_failed",      // 3DS Authentication Error
-    };
+    var ENVIRONMENT = /^(test|live(-[a-z]{2,4})?)$/;
+    var CLIENT_KEY = /^(test|live)_[A-Za-z0-9]{8,}$/;
+    var WALLETS = ["applepay", "googlepay"];
+    var SAVED = "cpc_adyen:";        // sessionStorage: what a redirect back needs, per session id
+    var RESUME_WAIT_MS = 30000;      // Adyen Web's answer to a redirect's result
 
     function assign(target) {
         for (var i = 1; i < arguments.length; i++) {
@@ -69,309 +44,449 @@
         return target;
     }
 
-    /** The decline kind of a 402: the API's own kind, refined (or supplied) by Adyen's refusal code. */
-    function declineCode(data, code) {
-        var kind = String(code || "").toLowerCase();
-        var reason = String(data.decline_code || data.refusal_reason_code || "").replace(/^adyen_/i, "");
-        if (REFUSALS[reason] && (!kind || kind === "payment_declined" || /^http_/.test(kind))) return REFUSALS[reason];
-        return kind || "payment_declined";
+    function save(id, value) {
+        try { window.sessionStorage.setItem(SAVED + id, JSON.stringify(value)); } catch (e) { /* private mode */ }
+    }
+    function saved(id) {
+        try { return JSON.parse(window.sessionStorage.getItem(SAVED + id) || "null"); } catch (e) { return null; }
+    }
+    function forget(id) {
+        try { window.sessionStorage.removeItem(SAVED + id); } catch (e) { /* ignore */ }
     }
 
-    /** The server's failure as the sequence reads it. Without a stage: a lost or unclear answer is checked first. */
-    function payFailure(error) {
-        var data = (error && error.data) || {};
-        var status = error && error.status;
-        var stage = STAGES.indexOf(data.stage) !== -1 ? data.stage
-            : status === 402 ? "payment"
-            : !status || status === 409 || status >= 500 ? "confirm"
-            : "intent";
-        var code = (error && error.code) || (status ? "http_" + status : "network_error");
-        return {
-            gateway: SLUG,
-            stage: stage,
-            code: stage === "payment" ? declineCode(data, code) : code,
-            message: (error && error.message) || "Payment failed",
-            raw: error,
-        };
-    }
-
-    /** This page's address without an earlier return's parameters: where the bank sends the customer back. */
-    function returnUrl() {
-        try {
-            var url = new URL(window.location.href);
-            RETURN_PARAMS.forEach(function (key) { url.searchParams.delete(key); });
-            url.hash = "";
-            return url.toString();
-        } catch (e) {
-            return window.location.href.split("#")[0];
-        }
-    }
-
-    function mount(ctx) {
-        var gateway = ctx.gateway, host = ctx.host, api = ctx.api, events = ctx.events;
-        var settings = ctx.options || {};
-        var sdk = settings.sdk || {};
-        var clientKey = gateway.publicKey;
-
-        if (!clientKey || !/^(test|live)_[A-Za-z0-9]+$/.test(clientKey)) {
-            return Promise.reject(CP.GatewayError("load", "missing_client_key", "No Adyen client key for this account"));
-        }
-        if (!sdk.version) {
-            return Promise.reject(CP.GatewayError("load", "missing_sdk_version", "No Adyen Web version configured"));
-        }
-        var environment = gateway.environment || settings.environment || (clientKey.indexOf("test_") === 0 ? "test" : "live");
-        var base = (environment === "test" ? CDN.test : CDN.live) + sdk.version + "/";
+    /** Adyen Web (pinned version, SRI) from the CDN of the account's region. */
+    function loadSdk(sdk, environment) {
+        if (!sdk || !sdk.version) return Promise.reject(CP.GatewayError("load", "missing_sdk_version", "No Adyen Web version configured"));
+        var base = "https://checkoutshopper-" + environment + ".cdn.adyen.com/checkoutshopper/sdk/" + sdk.version + "/";
         var integrity = sdk.integrity || {};
-
         return Promise.all([
             CP.loadScript(base + "adyen.js", { globalName: "AdyenWeb", integrity: integrity.js, timeoutMs: 20000 }),
             CP.loadStyle(base + "adyen.css", { integrity: integrity.css }),
         ]).then(function (loaded) {
-            var AdyenWeb = loaded[0];
-            if (!AdyenWeb || typeof AdyenWeb.AdyenCheckout !== "function" || typeof AdyenWeb.Card !== "function") {
+            var web = loaded[0];
+            if (!web || typeof web.AdyenCheckout !== "function" || typeof web.Card !== "function") {
                 throw CP.GatewayError("load", "sdk_missing_parts", "Adyen Web loaded without AdyenCheckout / Card");
             }
+            return web;
+        });
+    }
 
-            var live = true, busy = false;
-            var payment = null;  // the current Pay press: { settled, reference, action, element, confirming }
-            var adyen = null, card = null, overlay = null;
+    /** The checkout page without query and fragment: where Adyen sends the customer back (Nexus guide). */
+    function returnUrl() {
+        return window.location.origin + window.location.pathname;
+    }
 
-            // The card form, and a hidden holder for the steps the customer does not see (3DS fingerprint, redirect)
-            var slot = document.createElement("div");
-            slot.className = "cpc-adyen";
-            slot.id = host.id + "-card";
-            host.appendChild(slot);
-            var hidden = document.createElement("div");
-            hidden.className = "cpc-adyen__action";
-            hidden.setAttribute("aria-hidden", "true");
-            host.appendChild(hidden);
+    /**
+     * A failed result: the kind core.js decides on. Adyen gives the page no reason (its whole answer is the resultCode),
+     * so a refusal right after the bank's own page (its 3-D Secure challenge, or a redirect to it) counts as the bank
+     * not confirming the payment: this form again, as a failed 3-D Secure on every other gateway. Another gateway
+     * would ask the same bank.
+     */
+    function failedCode(resultCode, afterBank) {
+        if (resultCode === "Cancelled") return "payment_3ds_failed"; // the bank's step was left: try again on this form
+        if (resultCode === "Error") return "adyen_error";
+        return afterBank ? "payment_3ds_failed" : "payment_declined"; // Refused
+    }
 
-            /* ------------------------------------------------------------ the outcome */
+    var BANK_PAGE = ".adyen-checkout__threeds2__challenge";
+    var BANK_POPUP = "cellon-adyen__wallet--bank";
 
-            /** The outcome of this Pay press, once: paid → next page; else the form is ready again and the failover decides. */
-            function finish(current, outcome) {
-                if (!current || current.settled) return;
-                current.settled = true;
-                closeAction(current);
-                busy = false;
-                if (!live) return;
-                if (outcome.paid) {
-                    events.succeeded({ gateway: SLUG, accountId: gateway.accountId, data: outcome.paid });
-                    return;
-                }
-                try { if (card) card.setStatus("ready"); } catch (e) { /* ignore */ }
-                if (outcome.cancelled) events.cancelled();
-                else events.failed(outcome.failure);
+    /**
+     * A wallet's slot as a popup over the page (open) or back in the row: Adyen draws the bank's 3-D Secure page for a
+     * wallet payment in that slot, in place of the button. The slot goes into the browser's top layer (popover), so no
+     * dialog, fixed header or clipping box of the page covers it, and the bank's iframe is never moved (moving it
+     * would reload it). Without popover support the class alone makes it a fixed layer (checkout.css).
+     */
+    function bankPopup(box, open) {
+        if (box.classList.contains(BANK_POPUP) === open) return;
+        box.classList.toggle(BANK_POPUP, open);
+        if (typeof box.showPopover !== "function") return;
+        try {
+            if (open) {
+                box.setAttribute("popover", "manual");
+                box.showPopover();
+            } else {
+                if (box.matches(":popover-open")) box.hidePopover();
+                box.removeAttribute("popover");
             }
+        } catch (e) { /* the class alone */ }
+    }
 
-            /**
-             * The server's answer to the payment or to its 3DS step's result, handed to Adyen Web (actions) and the page.
-             * Adyen Web gets resolve({ resultCode, action }) only to run an action; a paid answer resolves "Authorised";
-             * every failure is the page's (reject: Adyen Web shows nothing of its own).
-             */
-            function answer(current, actions, request) {
-                return request.then(function (data) {
-                    data = data || {};
-                    if (!live || current.settled) return;
-                    if (data.paid) {
-                        try { actions.resolve({ resultCode: "Authorised" }); } catch (e) { /* ignore */ }
-                        finish(current, { paid: data });
-                        return;
-                    }
-                    if (data.adyen_action && data.adyen_action.type) {
-                        if (data.reference) current.reference = String(data.reference);
-                        current.action = data.adyen_action;
-                        if (actions !== noActions) {
-                            actions.resolve({ resultCode: data.result_code || "IdentifyShopper", action: data.adyen_action }); // → onAction
-                        } else {
-                            // Adyen Web gave this callback no actions (adyen-web issue #3004): make the step's element here
-                            try {
-                                showAction(adyen.createFromAction(data.adyen_action, { challengeWindowSize: (settings.card || {}).challengeWindowSize }));
-                            } catch (error) {
-                                finish(current, { failure: { gateway: SLUG, stage: "payment", code: "payment_3ds_failed", message: (error && error.message) || "3D Secure could not start" } });
-                            }
-                        }
-                        return;
-                    }
-                    // A success without a sale or a step: the API may have charged; the server checks first
-                    try { actions.reject(); } catch (e) { /* ignore */ }
-                    finish(current, { failure: { gateway: SLUG, stage: "confirm", code: "outcome_unknown", message: "No payment outcome" } });
-                }, function (error) {
-                    if (!live || current.settled) return;
-                    try { actions.reject(); } catch (e) { /* ignore */ }
-                    finish(current, { failure: payFailure(error) });
-                });
-            }
+    function validEmail(value) {
+        var email = String(value || "").trim();
+        return CP.EMAIL_RE.test(email) ? email : "";
+    }
 
-            /* ------------------------------------------------------------ 3D Secure */
+    /** "2026-12-18" → that day, 00:00 local time (Apple Pay's recurring dates). */
+    function day(value) {
+        var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ""));
+        return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : null;
+    }
 
-            function closeAction(current) {
-                if (current && current.element) {
-                    try { current.element.unmount(); } catch (e) { /* ignore */ }
-                    current.element = null;
-                }
-                while (hidden.firstChild) hidden.removeChild(hidden.firstChild);
-                if (overlay) {
-                    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
-                    overlay = null;
-                    document.documentElement.classList.remove("cpc-adyen-3ds-open");
-                }
-            }
+    /** Apple Pay's recurring sheet: Nexus's amounts and dates, the site's texts (null without both). */
+    function appleRecurring(plan, texts) {
+        var start = plan && plan.regular && day(plan.regular.start_date);
+        if (!start || !texts || !texts.managementURL) return null;
+        var request = {
+            paymentDescription: texts.paymentDescription || texts.regularLabel || "",
+            managementURL: texts.managementURL,
+            regularBilling: {
+                label: texts.regularLabel || "",
+                amount: String(plan.regular.amount),
+                paymentTiming: "recurring",
+                recurringPaymentStartDate: start,
+                recurringPaymentIntervalUnit: plan.regular.interval_unit,
+                recurringPaymentIntervalCount: Number(plan.regular.interval_count),
+            },
+        };
+        if (texts.billingAgreement) request.billingAgreement = texts.billingAgreement;
+        var trialStart = plan.trial && day(plan.trial.start_date);
+        if (trialStart) {
+            request.trialBilling = {
+                label: texts.trialLabel || "",
+                amount: String(plan.trial.amount),
+                paymentTiming: "recurring",
+                recurringPaymentStartDate: trialStart,
+                recurringPaymentEndDate: start,
+            };
+        }
+        return request;
+    }
 
-            /** The bank's window: a modal over the page with a close button (closing = no payment, the form stays). */
-            function openOverlay(current) {
-                closeAction(current);
-                overlay = document.createElement("div");
-                overlay.className = "cpc-adyen-3ds";
-                overlay.setAttribute("role", "dialog");
-                overlay.setAttribute("aria-modal", "true");
-                var box = document.createElement("div");
-                box.className = "cpc-adyen-3ds__box";
-                var close = document.createElement("button");
-                close.type = "button";
-                close.className = "cpc-adyen-3ds__close";
-                close.setAttribute("aria-label", "Close");
-                close.innerHTML = "&times;";
-                close.addEventListener("click", function () {
-                    // Not while its result is on its way: that payment's answer decides
-                    if (!current.confirming) finish(current, { cancelled: true });
-                });
-                var frame = document.createElement("div");
-                frame.className = "cpc-adyen-3ds__frame";
-                box.appendChild(close);
-                box.appendChild(frame);
-                overlay.appendChild(box);
-                document.body.appendChild(overlay);
-                document.documentElement.classList.add("cpc-adyen-3ds-open");
-                return frame;
-            }
+    function mount(ctx) {
+        var gateway = ctx.gateway, host = ctx.host, api = ctx.api, events = ctx.events, page = ctx.page || {};
+        var settings = ctx.options || {};
+        var allowed = Array.isArray(settings.methods) && settings.methods.length ? settings.methods : ["scheme"].concat(WALLETS);
 
-            /** Adyen Web made the element of the action the API sent (onAction): show it where it belongs. */
-            function showAction(element) {
-                var current = payment;
-                if (!current || current.settled || !live || !element) return;
-                var action = current.action || {};
-                // threeDS2 subtypes: "fingerprint" (no UI) and "challenge" (the bank's window); a redirect leaves the page
-                var challenge = action.type === "threeDS2" && action.subtype !== "fingerprint";
-                var target = challenge ? openOverlay(current) : hidden;
-                if (!challenge) closeAction(current);
-                current.element = element;
-                try {
-                    element.mount(target);
-                } catch (error) {
-                    finish(current, { failure: { gateway: SLUG, stage: "payment", code: "payment_3ds_failed", message: (error && error.message) || "3D Secure could not start" } });
-                }
-            }
+        var fields = { return_url: returnUrl() };
+        if (settings.locale) fields.shopper_locale = settings.locale;
 
-            /* ------------------------------------------------------------ Adyen Web */
+        return api.intent(fields).catch(function (error) { throw CP.atStage("intent", error); }).then(function (intent) {
+            var session = intent && intent.session;
+            var clientKey = (intent && intent.clientKey) || gateway.publicKey || "";
+            var environment = String((intent && intent.environment) || "").toLowerCase();
+            if (!session || !session.id || !session.sessionData) throw CP.GatewayError("intent", "missing_session", "The API opened no Adyen session");
+            if (!CLIENT_KEY.test(clientKey)) throw CP.GatewayError("intent", "missing_client_key", "No Adyen client key for this account");
+            if (!ENVIRONMENT.test(environment)) throw CP.GatewayError("intent", "missing_environment", "No Adyen environment for this account");
+            var accountId = CP.cleanValue(intent.payment_provider_detail_id) || gateway.accountId;
+            var locale = settings.locale || intent.shopperLocale || undefined;
 
-            function takeTypedEmail() {
-                // As evervault.js: the address in the page's email field at this Pay press goes as customer_email
-                var typed = ctx.page && typeof ctx.page.email === "function" ? String(ctx.page.email() || "").trim() : "";
-                if (typed && CP.EMAIL_RE.test(typed) && ctx.checkout) ctx.checkout.customerEmail = typed;
-            }
-
-            var noActions = { resolve: function () {}, reject: function () {} };
-
-            var coreOptions = {
+            // What a redirect back needs (this tab only)
+            var keep = {
                 clientKey: clientKey,
                 environment: environment,
-                locale: settings.locale || "en-US",
-                countryCode: settings.countryCode || "US",
-                showPayButton: false,
-                analytics: { enabled: false },
-                // Payment: the encrypted card, the browser's data for 3DS, Adyen's risk data and where to come back
-                onSubmit: function (state, component, actions) {
-                    actions = actions || noActions;
-                    var current = payment;
-                    if (!current || current.settled || !live) return actions.reject();
-                    var data = (state && state.data) || {};
-                    var fields = {
-                        payment_method: data.paymentMethod,
-                        browser_info: data.browserInfo || (card && card.browserInfo),
-                        return_url: returnUrl(),
-                    };
-                    if (data.riskData) fields.risk_data = data.riskData;
-                    answer(current, actions, api.pay(fields));
-                },
-                // The 3DS step's result (fingerprint, challenge): to the API's /payments/details
-                onAdditionalDetails: function (state, component, actions) {
-                    actions = actions || noActions;
-                    var current = payment;
-                    if (!current || current.settled || !live || !current.reference) return actions.reject();
-                    var data = (state && state.data) || {};
-                    var fields = { reference: current.reference, details: data.details || {} };
-                    if (data.paymentData) fields.payment_data = data.paymentData;
-                    current.confirming = true;
-                    answer(current, actions, api.confirm(fields, gateway.accountId)).then(function () { current.confirming = false; });
-                },
-                onAction: showAction,
-                onError: function (error) {
-                    // A 3DS step that cannot run: nothing was authorised (Adyen authorises on /payments/details only)
-                    var current = payment;
-                    if (current && !current.settled && current.action && !current.confirming) {
-                        finish(current, { failure: { gateway: SLUG, stage: "payment", code: "payment_3ds_failed", message: (error && error.message) || "3D Secure failed" } });
-                    }
-                },
+                countryCode: intent.countryCode || null,
+                locale: locale || null,
+                email: validEmail(ctx.checkout && ctx.checkout.customerEmail),
             };
-            if (settings.translations) coreOptions.translations = settings.translations;
+            save(session.id, keep);
 
-            return Promise.resolve().then(function () {
-                return AdyenWeb.AdyenCheckout(coreOptions);
-            }).catch(function (error) {
-                throw CP.GatewayError("load", "sdk_init_failed", (error && error.message) || "Adyen Web could not start", error);
-            }).then(function (checkout) {
-                if (!live) return { destroy: function () {} };
-                adyen = checkout;
-                var ready = false;
-                var cardOptions = assign({}, settings.card, {
-                    hasHolderName: false,
-                    holderNameRequired: false,
-                    showPayButton: false,
-                    // The secured fields are ready (client key and origin accepted): the form can take a card
-                    onConfigSuccess: function () {
-                        if (!ready && live) {
-                            ready = true;
-                            events.ready();
+            return loadSdk(settings.sdk, environment).then(function (web) {
+                var live = true, ready = false, paying = false, bankShown = false;
+                var walletEmail = "", payEmail = "";
+                var card = null, wallets = [];
+
+                /** Adyen drew the bank's 3-D Secure page for this payment (in the card form or a wallet's slot). */
+                function onActionHandled(data) {
+                    if (data && data.componentType === "3DS2Challenge") bankShown = true;
+                }
+
+                // A wallet's bank page: a popup while the payment runs; shut once it ended (paid, refused, left),
+                // until the next payment
+                var bankDone = false;
+                function syncBank(wallet) {
+                    bankPopup(wallet.box, !bankDone && !!wallet.box.querySelector(BANK_PAGE));
+                }
+                function closeBank() {
+                    bankDone = true;
+                    wallets.forEach(function (wallet) { bankPopup(wallet.box, false); });
+                }
+
+                var slot = document.createElement("div");
+                slot.className = "cpc-adyen";
+                host.appendChild(slot);
+
+                function markReady() {
+                    if (ready) return;
+                    ready = true;
+                    if (live) events.ready();
+                }
+
+                function finished(data) {
+                    forget(session.id);
+                    events.succeeded({ gateway: SLUG, accountId: accountId, data: data });
+                }
+
+                var core = {
+                    session: { id: session.id, sessionData: session.sessionData },
+                    clientKey: clientKey,
+                    environment: environment,
+                    countryCode: intent.countryCode || undefined,
+                    locale: locale,
+                    translations: settings.translations,
+                    allowPaymentMethods: allowed,
+                    analytics: { enabled: false },
+
+                    /** The customer pays (the card through the page's Pay button or Enter, or a wallet's sheet). */
+                    beforeSubmit: function (data, component, actions) {
+                        var type = data && data.paymentMethod && data.paymentMethod.type;
+                        var wallet = WALLETS.indexOf(type) !== -1;
+                        if (!live || paying) return actions.reject();
+                        // The card needs the page's address (dummy-email checkouts); Enter in the card form skips the
+                        // page's Pay button, so it is checked here too
+                        if (!wallet && page.emailOk && !page.emailOk()) return actions.reject();
+                        payEmail = (wallet && walletEmail) || validEmail(page.email && page.email());
+                        paying = true;
+                        bankShown = false;
+                        bankDone = false;
+                        events.processing();
+                        if (payEmail) {
+                            keep.email = payEmail;
+                            save(session.id, keep);
                         }
+                        actions.resolve(payEmail && settings.shopperEmail !== false ? assign({}, data, { shopperEmail: payEmail }) : data);
                     },
-                });
-                try {
-                    card = new AdyenWeb.Card(checkout, cardOptions).mount(slot);
-                } catch (error) {
-                    throw CP.GatewayError("load", "card_mount_failed", (error && error.message) || "Adyen card form could not start", error);
-                }
 
-                function submit() {
-                    if (busy || !live || !card) return Promise.resolve();
-                    if (!card.isValid) {
-                        // Not a payment attempt: the form marks its fields and the customer stays on it
-                        try { card.showValidation(); } catch (e) { /* ignore */ }
-                        events.cancelled();
-                        return Promise.resolve();
-                    }
-                    busy = true;
-                    events.processing();
-                    takeTypedEmail();
-                    payment = { settled: false, reference: null, action: null, element: null, confirming: false };
-                    try {
-                        card.submit(); // → onSubmit
-                    } catch (error) {
-                        finish(payment, { failure: { gateway: SLUG, stage: "intent", code: "submit_failed", message: (error && error.message) || "Adyen could not submit" } });
-                    }
-                    return Promise.resolve();
-                }
-
-                return {
-                    submit: submit,
-                    destroy: function () {
-                        live = false;
-                        closeAction(payment);
-                        try { if (card) card.unmount(); } catch (e) { /* ignore */ }
-                        card = null;
-                        while (host.firstChild) host.removeChild(host.firstChild);
+                    /** Authorised, Received or Pending: Nexus decides from Adyen's own answer, not from resultCode. */
+                    onPaymentCompleted: function (result) {
+                        paying = false;
+                        closeBank();
+                        if (!result || !result.sessionResult) {
+                            // Nothing to confirm with: Adyen's webhook records it; the checkout asks the server
+                            events.failed({ stage: "confirm", code: "outcome_unknown", message: "Adyen gave no session result", raw: result });
+                            return;
+                        }
+                        var body = { session_id: session.id, session_result: result.sessionResult };
+                        if (payEmail) body.customer_email = payEmail;
+                        // Confirmed even when this form was replaced meanwhile: the sale must be recorded
+                        api.confirm(body, accountId).then(finished, function (error) {
+                            events.failed(CP.toFailure(SLUG, CP.atStage("confirm", error), "confirm"));
+                        });
                     },
+
+                    /** Refused, Cancelled or Error: nothing was charged. */
+                    onPaymentFailed: function (result) {
+                        paying = false;
+                        closeBank();
+                        var afterBank = bankShown;
+                        bankShown = false;
+                        if (!live) return;
+                        var code = (result && result.resultCode) || "Refused";
+                        events.failed({ stage: "payment", code: failedCode(code, afterBank), message: "Adyen: " + code + (afterBank ? " after the bank's 3-D Secure page" : ""), raw: result });
+                    },
+
+                    onActionHandled: onActionHandled,
+                    onError: function (error) { onAdyenError(error, false); },
                 };
+
+                /** Adyen Web's errors: the card's and the session's (wallet false), or a wallet button's own. */
+                function onAdyenError(error, wallet) {
+                    if (!live) return;
+                    var name = error && error.name;
+                    var message = (error && error.message) || "Adyen Web error";
+                    if (paying) {
+                        paying = false;
+                        closeBank();
+                        // The customer left the bank's step: nothing charged, a fresh form; anything else after
+                        // paying started: Adyen may have charged, the checkout asks the server first
+                        events.failed(name === "CANCEL"
+                            ? { stage: "payment", code: "payment_3ds_failed", message: message, raw: error }
+                            : { stage: "payment", code: "outcome_unknown", message: message, raw: error });
+                        return;
+                    }
+                    if (name === "CANCEL") return events.cancelled(); // a wallet's sheet closed
+                    // Before the card form showed: this provider cannot be used. A wallet that could not start: the
+                    // card (and the other wallet) still work
+                    if (!ready && !wallet) events.failed({ stage: "load", code: "sdk_error", message: message, raw: error });
+                }
+
+                return web.AdyenCheckout(core).catch(function (error) {
+                    // A wrong client key, or this page's origin not allowed on it
+                    throw CP.GatewayError("load", "sdk_init_failed", (error && error.message) || "Adyen Web could not start", error);
+                }).then(function (checkout) {
+                    var offered = ((checkout.paymentMethodsResponse && checkout.paymentMethodsResponse.paymentMethods) || [])
+                        .filter(function (method) { return method && allowed.indexOf(method.type) !== -1; });
+                    var types = offered.map(function (method) { return method.type; });
+                    if (!types.length) throw CP.GatewayError("load", "no_payment_methods", "The Adyen session offers none of " + allowed.join(", "));
+
+                    var googlePay = offered.filter(function (method) { return method.type === "googlepay"; })[0];
+                    var walletError = function (error) { onAdyenError(error, true); };
+                    var googlepay = {
+                        emailRequired: true,
+                        // The bank's page of a wallet payment shows as a popup: its larger size (500 × 600), no
+                        // scrollbar inside (the card form keeps Adyen's default, 390 × 400)
+                        challengeWindowSize: "03",
+                        onError: walletError,
+                        onAuthorized: function (data, actions) {
+                            var event = data && data.authorizedEvent;
+                            walletEmail = validEmail(event && event.email);
+                            if (walletEmail && page.reportEmail) page.reportEmail(walletEmail);
+                            actions.resolve();
+                        },
+                    };
+                    if (googlePay && googlePay.configuration && (intent.google_pay_merchant_id || intent.merchant_display_name)) {
+                        googlepay.configuration = assign({}, googlePay.configuration,
+                            intent.google_pay_merchant_id ? { merchantId: intent.google_pay_merchant_id } : null,
+                            intent.merchant_display_name ? { merchantName: intent.merchant_display_name } : null);
+                    }
+                    var applepay = {
+                        requiredShippingContactFields: ["email"],
+                        challengeWindowSize: "03",
+                        onError: walletError,
+                        onAuthorized: function (data, actions) {
+                            var payment = data && data.authorizedEvent && data.authorizedEvent.payment;
+                            walletEmail = validEmail(payment && payment.shippingContact && payment.shippingContact.emailAddress);
+                            if (walletEmail && page.reportEmail) page.reportEmail(walletEmail);
+                            actions.resolve();
+                        },
+                    };
+                    if (intent.merchant_display_name) applepay.totalPriceLabel = intent.merchant_display_name;
+                    var recurring = appleRecurring(intent.apple_pay_recurring, settings.applePayRecurring);
+                    if (recurring) applepay.recurringPaymentRequest = recurring;
+
+                    // The card form alone in this box: no method list, no "Card" row; the page's Pay button pays
+                    if (types.indexOf("scheme") !== -1) {
+                        card = new web.Card(checkout, assign({}, settings.card, {
+                            showPayButton: false,
+                            hasHolderName: false,
+                            holderNameRequired: false,
+                            onConfigSuccess: markReady,
+                        }));
+                        card.mount(slot);
+                    }
+
+                    // Apple Pay / Google Pay: the page's wallet container (the express row, next to PayPal), else
+                    // above the card form. A button shows only once its wallet answers it can pay on this device.
+                    var walletTypes = WALLETS.filter(function (type) { return types.indexOf(type) !== -1 && typeof (type === "googlepay" ? web.GooglePay : web.ApplePay) === "function"; });
+                    var walletHost = walletTypes.length && settings.wallets && settings.wallets.containerId ? document.getElementById(settings.wallets.containerId) : null;
+                    var ownHost = false;
+                    if (walletTypes.length && !walletHost) {
+                        walletHost = document.createElement("div");
+                        walletHost.className = "cpc-adyen__wallets";
+                        host.insertBefore(walletHost, slot);
+                        ownHost = true;
+                    }
+                    var count = function () {
+                        var shown = wallets.filter(function (wallet) { return !!wallet.box.parentNode; }).length;
+                        if (shown) walletHost.setAttribute("data-wallets", String(shown));
+                        else walletHost.removeAttribute("data-wallets");
+                    };
+                    var checks = walletTypes.map(function (type) {
+                        var wallet = {
+                            type: type,
+                            component: type === "googlepay" ? new web.GooglePay(checkout, googlepay) : new web.ApplePay(checkout, applepay),
+                            box: document.createElement("div"),
+                        };
+                        wallet.box.className = "cellon-adyen__wallet cellon-adyen__wallet--" + type;
+                        // The bank's page appears in this slot (Adyen mounts it where the button was): a popup
+                        if (typeof MutationObserver === "function") {
+                            wallet.watch = new MutationObserver(function () { syncBank(wallet); });
+                            wallet.watch.observe(wallet.box, { childList: true, subtree: true });
+                        }
+                        wallets.push(wallet);
+                        return Promise.resolve().then(function () { return wallet.component.isAvailable(); }).then(function () {
+                            if (!live) return;
+                            // Apple Pay first, whichever answers first
+                            var after = wallets.slice(wallets.indexOf(wallet) + 1).filter(function (other) { return other.box.parentNode === walletHost; })[0];
+                            walletHost.insertBefore(wallet.box, after ? after.box : null);
+                            wallet.component.mount(wallet.box);
+                            count();
+                            return true;
+                        }, function () { return false; }); // not on this device / browser
+                    });
+                    // No card form: ready once a wallet shows, else nothing to pay with here
+                    if (!card) {
+                        Promise.all(checks).then(function (shown) {
+                            if (!live) return;
+                            if (shown.indexOf(true) !== -1) return markReady();
+                            events.failed({ stage: "load", code: "no_payment_methods", message: "No Adyen wallet can pay on this device" });
+                        });
+                    }
+
+                    return {
+                        submit: function () {
+                            if (!live || paying) return;
+                            if (!card) return events.cancelled();
+                            if (!card.isValid) {
+                                try { card.showValidation(); } catch (e) { /* ignore */ }
+                                return events.cancelled();
+                            }
+                            card.submit();
+                        },
+                        destroy: function () {
+                            live = false;
+                            if (!paying) forget(session.id);
+                            if (card) {
+                                try { card.unmount(); } catch (e) { /* ignore */ }
+                            }
+                            wallets.forEach(function (wallet) {
+                                if (wallet.watch) wallet.watch.disconnect();
+                                bankPopup(wallet.box, false);
+                                try { wallet.component.unmount(); } catch (e) { /* never mounted */ }
+                                if (wallet.box.parentNode) wallet.box.parentNode.removeChild(wallet.box);
+                            });
+                            // The page's container goes back to the next gateway (Stripe puts its wallets there)
+                            if (walletHost) {
+                                if (ownHost) {
+                                    if (walletHost.parentNode) walletHost.parentNode.removeChild(walletHost);
+                                } else {
+                                    walletHost.removeAttribute("data-wallets");
+                                }
+                            }
+                        },
+                    };
+                });
+            });
+        });
+    }
+
+    /**
+     * Back from a redirect: finish the session in Adyen Web (its result from the URL), then the confirm's fields.
+     * Rejects with stage "payment" when Adyen refused it (nothing charged, the customer may pay again) and with
+     * "outcome_unknown" when this tab cannot tell (the page waits for the server).
+     */
+    function resumeBody(reference, options) {
+        var unknown = function (message) { return CP.GatewayError("confirm", "outcome_unknown", message); };
+        var redirectResult = null;
+        try { redirectResult = new URL(window.location.href).searchParams.get("redirectResult"); } catch (e) { /* none */ }
+        var keep = saved(reference);
+        if (!redirectResult || !keep || !CLIENT_KEY.test(keep.clientKey || "") || !ENVIRONMENT.test(keep.environment || "")) {
+            return Promise.reject(unknown("This tab did not open Adyen session " + reference));
+        }
+        return loadSdk((options || {}).sdk, keep.environment).catch(function () {
+            throw unknown("Adyen Web did not load");
+        }).then(function (web) {
+            return new Promise(function (resolve, reject) {
+                var timer = setTimeout(function () { reject(unknown("Adyen Web did not answer")); }, RESUME_WAIT_MS);
+                var end = function (fn, value) { clearTimeout(timer); fn(value); };
+                web.AdyenCheckout({
+                    session: { id: reference },
+                    clientKey: keep.clientKey,
+                    environment: keep.environment,
+                    countryCode: keep.countryCode || undefined,
+                    locale: keep.locale || undefined,
+                    analytics: { enabled: false },
+                    onPaymentCompleted: function (result) {
+                        if (!result || !result.sessionResult) return end(reject, unknown("Adyen gave no session result"));
+                        forget(reference);
+                        var body = { session_id: reference, session_result: result.sessionResult };
+                        if (keep.email) body.customer_email = keep.email;
+                        end(resolve, body);
+                    },
+                    onPaymentFailed: function (result) {
+                        forget(reference);
+                        var code = (result && result.resultCode) || "Refused";
+                        // Back from the bank's page (a card or wallet redirects only for 3-D Secure)
+                        end(reject, CP.GatewayError("payment", failedCode(code, true), "Adyen: " + code, result));
+                    },
+                    onError: function (error) {
+                        end(reject, unknown((error && error.message) || "Adyen Web error"));
+                    },
+                }).then(function (checkout) {
+                    checkout.submitDetails({ details: { redirectResult: redirectResult } });
+                }, function (error) {
+                    end(reject, unknown((error && error.message) || "Adyen Web could not start"));
+                });
             });
         });
     }
@@ -379,23 +494,15 @@
     CP.registerGateway({
         slug: SLUG,
         mount: mount,
-        // Adyen's card form has no button of its own here: the page's Pay button submits it
+        // The page's Pay button submits the card; Apple Pay / Google Pay are Adyen's own buttons
         ownButton: false,
+        // The card's address is the page's field; a wallet gives its own (Adyen asks the sheet for it)
         email: "page",
-        // Every Pay is a new payment with the address typed by then
-        emailAtIntent: false,
-        // The form is never replaced (3DS runs beside it): after a decline the customer corrects it or uses another card
-        remountOnRetry: false,
-        processingNotice: true,
-        analytics: { referenceKey: "psp_reference" },
-        // Back from the bank's page: ?cpc_adyen=<reference>&redirectResult=…
-        resume: {
-            params: RETURN_PARAMS,
-            body: function (reference) {
-                var result = "";
-                try { result = new URL(window.location.href).searchParams.get("redirectResult") || ""; } catch (e) { /* ignore */ }
-                return { reference: reference, details: { redirectResult: result } };
-            },
-        },
+        // reopenOnEmail: a new address on the page opens a new session with it (the form reloads)
+        emailAtIntent: function (options) { return !!(options && options.reopenOnEmail); },
+        // A refused session payment: a fresh form, with a new session, for the next try
+        remountOnRetry: true,
+        analytics: { referenceKey: "adyen_session_id" },
+        resume: { params: ["sessionId", "redirectResult"], body: resumeBody },
     });
 })(window, document);

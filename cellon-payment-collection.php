@@ -34,7 +34,6 @@ $cellon_pc_files = [
 	'includes/providers/interface-provider.php',
 	'includes/providers/interface-one-call-provider.php',
 	'includes/providers/interface-three-ds-provider.php',
-	'includes/providers/interface-action-provider.php',
 	'includes/providers/abstract-provider.php',
 	'includes/providers/class-stripe-provider.php',
 	'includes/providers/class-solidgate-provider.php',

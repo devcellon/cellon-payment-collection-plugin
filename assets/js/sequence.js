@@ -260,7 +260,7 @@
             checkout: checkout,
             api: this.opts.rest.forGateway(gateway, checkout),
             events: events,
-            page: this.opts.page || { email: function () { return ""; }, reportEmail: function () {} },
+            page: this.opts.page || { email: function () { return ""; }, reportEmail: function () {}, emailOk: function () { return true; } },
         };
 
         return Promise.resolve()

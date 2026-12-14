@@ -29,7 +29,9 @@
  *     processingNotice: true,         // the page shows its green "Processing your payment…" notice on Pay
  *     walletClass: "",                // class on the page's wallet container while this gateway is active
  *     analytics: { referenceKey: "" },// dataLayer first_sale_fronted gets { [referenceKey]: reference }
- *     resume: null,                   // back from a provider redirect: { params: [query keys], body: fn(reference) }
+ *     resume: null,                   // back from a provider redirect: { params: [query keys], body: fn(reference, options) }
+ *                                     // body returns the confirm's fields, or a promise of them; a GatewayError
+ *                                     // "outcome_unknown" makes the page wait for the server (never a new payment)
  *   });
  *
  * Every setting except slug / mount may also be a function (options, gateway) returning the value, for
@@ -45,7 +47,8 @@
  *             rejects with data.stage intent | payment | confirm; threeDsSession: its 3D Secure session first
  *             ({ three_ds: "skipped" } | { three_ds: "evervault", three_ds_session_id, status }), nothing charged
  *   events    { ready, processing, succeeded(result), failed(failure), cancelled, accountChanged(gateway) }
- *   page      { email(), reportEmail(address) }
+ *   page      { email(), reportEmail(address), emailOk() }  emailOk: the page's email check with its message (true when
+ *             the page asks for none), for a form that can submit without the page's Pay button
  */
 (function (window, document) {
     "use strict";
@@ -173,8 +176,6 @@
                 // Evervault: Team ID next to the App ID in publicKey, and the merchant its wallets use (all public)
                 if (detail.team_id) gateway.teamId = String(detail.team_id);
                 if (detail.merchant_id) gateway.merchantId = String(detail.merchant_id);
-                // Adyen: the account's Adyen Web environment (test, live, live-us …; public)
-                if (detail.environment) gateway.environment = String(detail.environment);
                 return gateway;
             })
             .filter(function (gateway) { return !!registry[gateway.slug]; })
