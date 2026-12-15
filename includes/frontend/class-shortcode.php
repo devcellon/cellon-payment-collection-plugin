@@ -522,7 +522,8 @@ final class Shortcode {
 		return (array) apply_filters(
 			'cellon_payment_collection_messages',
 			$translated + [
-				'next_gateway' => __( 'Your payment could not be processed. Please enter your card details again to complete the payment.', 'cellon-payment-collection' ),
+				// The cascade's message since the first switch (the themes' Stripe → Solidgate fallback used it)
+				'next_gateway' => __( 'We couldn’t process your payment due to a temporary connection issue. Please try again.', 'cellon-payment-collection' ),
 				'retry_same'   => __( 'Your payment was declined. Please check your card details or use another card.', 'cellon-payment-collection' ),
 				// 3D Secure (Evervault): the bank did not confirm (PAYMENT_3DS_FAILED); a session the API could not use
 				'three_ds_failed' => __( 'Your bank did not confirm the payment. Please try again.', 'cellon-payment-collection' ),

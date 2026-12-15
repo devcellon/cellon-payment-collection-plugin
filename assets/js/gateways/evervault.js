@@ -58,6 +58,7 @@
             gateway: SLUG,
             stage: stage,
             code: (error && error.code) || (status ? "http_" + status : "network_error"),
+            declineCode: data.decline_code,
             message: (error && error.message) || "Payment failed",
             raw: error,
         };

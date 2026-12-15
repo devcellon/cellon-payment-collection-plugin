@@ -9,9 +9,9 @@
  * Adyen itself. If the browser closes first, Adyen's webhook records the sale.
  *
  * Pay: the page's Pay button submits the card (the card form has no pay button); a wallet button pays on its own.
- * A refusal shows a fresh form (a new session) or the next provider: Adyen tells the page only Refused, Cancelled or
- * Error, never why, so core.js treats a refusal as one another provider may approve; one right after the bank's
- * 3-D Secure page is a failed 3-D Secure instead (this form again, see failedCode).
+ * A refusal shows a fresh form (a new session), never the next provider: Adyen tells the page only Refused, Cancelled
+ * or Error, never why, so it cannot be matched to the Stripe codes that move on (core.js NEXT_GATEWAY_ONLY). Only Error
+ * moves on; a refusal right after the bank's 3-D Secure page is a failed 3-D Secure (this form again, see failedCode).
  *
  * Email (dummy-email checkouts): for the card, the page's email field (checked before the card pays); for a wallet,
  * the address of its sheet. It goes to Adyen as shopperEmail when the customer pays (Visa and JCB want it for 3-D

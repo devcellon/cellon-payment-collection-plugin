@@ -348,11 +348,11 @@
      */
     var STOP = set([
         // Stripe decline_code
-        "stolen_card", "lost_card", "pickup_card", "fraudulent", "merchant_blacklist", "restricted_card",
+        "stolen_card", "lost_card", "pickup_card", "fraudulent", "merchant_blacklist",
         "security_violation", "revocation_of_all_authorizations", "revocation_of_authorization",
         "stop_payment_order", "do_not_try_again", "invalid_account", "highest_risk_level",
         // Solidgate
-        "0.03", "3.10", "3.11", "3.12", "4.01", "4.02", "4.03", "4.04", "4.05", "4.06", "4.07", "4.09", "5.02", "5.08",
+        "0.03", "3.10", "3.11", "3.12", "4.01", "4.02", "4.04", "4.05", "4.06", "4.07", "4.09", "5.02", "5.08",
         // BridgerPay deposit status
         "declined_do_not_try_again",
         // Cellon API (Vault) decline kinds, e.g. Evervault after its processors
@@ -365,9 +365,9 @@
         "validation_error", "incomplete_number", "incomplete_cvc", "incomplete_expiry",
         "incorrect_cvc", "invalid_cvc", "incorrect_number", "invalid_number", "invalid_expiry_month", "invalid_expiry_year",
         "expired_card", "incorrect_zip", "insufficient_funds", "card_velocity_exceeded", "withdrawal_count_limit_exceeded",
-        "authentication_required", "payment_intent_authentication_failure", "call_issuer",
+        "authentication_required", "payment_intent_authentication_failure",
         // Solidgate
-        "2.06", "2.08", "2.09", "2.12", "2.15", "3.01", "3.02", "3.03", "3.05", "3.06", "3.07", "3.09", "3.13", "4.08",
+        "2.06", "2.08", "2.09", "2.12", "2.15", "3.01", "3.02", "3.03", "3.06", "3.07", "3.09", "3.13", "4.08",
         "5.01", "7.01", "7.02", "7.05",
         // PayPal: the buyer chose a funding source the issuer declined
         "instrument_declined",
@@ -392,10 +392,21 @@
     var NEXT_GATEWAY_ONLY = {
         // Stripe decline_code / code
         stripe: set(["do_not_honor", "generic_decline", "transaction_not_allowed", "try_again_later", "processing_error"]),
+        // Adyen gives the page no reason for a refusal (an expired card and a do-not-honor are both "Refused"), so a
+        // refusal ("payment_declined") stays on the form; only its result "Error" (as Stripe's processing_error) moves on
+        adyen: set(["adyen_error"]),
     };
 
+    /** Declines that move to the next gateway whichever gateway reports them: restricted card, call your bank. */
+    var NEXT_GATEWAY = set([
+        // Stripe decline_code
+        "restricted_card", "call_issuer",
+        // Solidgate: 4.03 Restricted card, 3.05 Call your bank
+        "4.03", "3.05",
+    ]);
+
     /**
-     * next_gateway | retry_same | stop | verify | again. A gateway in NEXT_GATEWAY_ONLY moves on for its listed codes
+     * next_gateway | retry_same | stop | verify | again. NEXT_GATEWAY first; then a gateway in NEXT_GATEWAY_ONLY moves on for its listed codes
      * only. For the others, everything else at "payment" is a soft or processor decline (Solidgate 0.01 / 3.04 /
      * 5.xx, BridgerPay declined, Evervault PAYMENT_DECLINED): another acquirer may approve it. "again": the same form
      * stays and the customer presses Pay again (never another gateway).
@@ -410,6 +421,8 @@
 
         var code = String(failure.code || "").toLowerCase();
         if (code === "outcome_unknown" || code === "processing" || code === "payment_result_unknown") return "verify";
+        // declineCode: the processor's own code behind a general one (Evervault PAYMENT_HARD_DECLINED)
+        if (NEXT_GATEWAY[code] || NEXT_GATEWAY[String(failure.declineCode || "").toLowerCase()]) return "next_gateway";
         if (STOP[code]) return "stop";
         var only = Object.prototype.hasOwnProperty.call(NEXT_GATEWAY_ONLY, failure.gateway) ? NEXT_GATEWAY_ONLY[failure.gateway] : null;
         if (only) return only[code] ? "next_gateway" : "retry_same";
@@ -423,7 +436,7 @@
     };
 
     CP.defaultMessages = {
-        next_gateway: "Your payment could not be processed. Please enter your card details again to complete the payment.",
+        next_gateway: "We couldn’t process your payment due to a temporary connection issue. Please try again.",
         retry_same: "Your payment was declined. Please check your card details or use another card.",
         three_ds_failed: "Your bank did not confirm the payment. Please try again.",
         again: "Your payment was not completed and you were not charged. Please press Pay again.",
