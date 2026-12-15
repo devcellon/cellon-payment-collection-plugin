@@ -12,6 +12,9 @@
  *     the payment), the next attempt first asks the API whether the sale was recorded. Paid → the checkout
  *     ends as paid. Not recorded and the outcome was unknown → the customer waits a grace period before
  *     paying again, so a late webhook or capture can land first.
+ *   - A payment the browser sent to the provider itself and got no answer to (Adyen, connection lost after Pay) never
+ *     reached this class: the browser names it when it asks /status. It is "unanswered": no other payment until the
+ *     provider's webhook recorded it, or unanswered_wait() passed without a sale.
  *   - Once paid, every later step answers "already paid" with the same redirect (idempotent).
  *   - The API refuses the payment account (data.code INVALID_PAYMENT_ACCOUNT 422 / PAYMENT_ACCOUNT_INACTIVE 409)
  *     before it runs the gateway. At an intent (or a one-call payment, or a 3DS session) nothing was charged: the
@@ -526,9 +529,11 @@ final class Payment_Orchestrator {
 	 * The browser core's verifyPayment(): true = paid, false = not paid (customer may pay again),
 	 * null = still unknown.
 	 *
+	 * @param array<string,mixed> $input Browser body: unanswered { provider, reference } when a payment this checkout
+	 *                                   opened was sent to the provider and its answer never came.
 	 * @return array{status:int, body:array<string,mixed>}
 	 */
-	public function status( string $token ): array {
+	public function status( string $token, array $input = [] ): array {
 		$session = $this->store->load( $token );
 		if ( ! $session ) {
 			return $this->expired();
@@ -544,6 +549,7 @@ final class Payment_Orchestrator {
 			if ( ! $session ) {
 				return $this->expired();
 			}
+			$this->mark_unanswered( $session, $input['unanswered'] ?? null );
 			$paid = $this->check_paid( $session );
 			if ( $paid === true ) {
 				return $this->record_paid_from_status( $session );
@@ -562,6 +568,28 @@ final class Payment_Orchestrator {
 		} finally {
 			$this->store->unlock( $token );
 		}
+	}
+
+	/**
+	 * The browser sent this payment to the provider and got no answer, or its confirm got none. Only an attempt this
+	 * checkout opened, named by its reference, and only while nothing is known about it: no confirm ran, or it ended
+	 * without an answer (the caller holds the lock, so "confirming" is one whose PHP request died).
+	 *
+	 * @param mixed $unanswered Browser value: { provider, reference }.
+	 */
+	private function mark_unanswered( Checkout_Session $session, $unanswered ): void {
+		$slug      = is_array( $unanswered ) ? ( $unanswered['provider'] ?? null ) : null;
+		$reference = is_array( $unanswered ) ? ( $unanswered['reference'] ?? null ) : null;
+		if ( ! is_string( $slug ) || ! is_string( $reference ) || $slug === '' || $reference === '' ) {
+			return;
+		}
+		$index = $session->find_attempt( $slug, $reference );
+		if ( $index === null || $session->attempts[ $index ]['reference'] === null || ! in_array( $session->attempts[ $index ]['status'], [ 'intent', 'confirming', 'unknown' ], true ) ) {
+			return;
+		}
+		$session->set_status( $index, 'unanswered' );
+		$this->store->save( $session );
+		Logger::log( 'payment.unanswered', [ 'slug' => $slug ] );
 	}
 
 	/* -------------------------------------------------------- customer email */
@@ -733,7 +761,8 @@ final class Payment_Orchestrator {
 
 	/**
 	 * A not-recorded attempt may be released when the API gave a clear error (rejected) or the grace
-	 * period after an unknown outcome has passed. A held one (account refused at confirm) never is.
+	 * period after an unknown outcome has passed (a longer one when only the provider's webhook can record the sale:
+	 * unanswered). A held one (account refused at confirm) never is.
 	 *
 	 * @param array<string,mixed> $attempt
 	 */
@@ -744,7 +773,8 @@ final class Payment_Orchestrator {
 		if ( in_array( $attempt['status'], [ 'rejected', 'charged' ], true ) ) {
 			return true;
 		}
-		return time() - (int) $attempt['updated'] >= self::grace();
+		$wait = $attempt['status'] === 'unanswered' ? self::unanswered_wait() : self::grace();
+		return time() - (int) $attempt['updated'] >= $wait;
 	}
 
 	/** The API refused the payment account (shared first-sale routes): read by data.code, never by status alone. */
@@ -755,6 +785,14 @@ final class Payment_Orchestrator {
 	/** Seconds after an unclear outcome before the status check may answer "not paid" (the checkout page reloads then). */
 	public static function grace(): int {
 		return max( 0, (int) apply_filters( 'cellon_payment_collection_unknown_grace_seconds', 90 ) );
+	}
+
+	/**
+	 * Seconds a payment without an answer from the provider blocks another one. If the provider took the money, its
+	 * webhook has recorded the sale by then; if it never got the payment, the customer may pay again.
+	 */
+	public static function unanswered_wait(): int {
+		return max( self::grace(), (int) apply_filters( 'cellon_payment_collection_unanswered_wait_seconds', 10 * MINUTE_IN_SECONDS ) );
 	}
 
 	/**

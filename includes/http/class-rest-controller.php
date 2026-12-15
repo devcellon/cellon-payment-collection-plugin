@@ -101,7 +101,7 @@ final class Rest_Controller {
 	}
 
 	public function status( \WP_REST_Request $request ): \WP_REST_Response {
-		return $this->respond( $this->orchestrator->status( (string) $request['token'] ) );
+		return $this->respond( $this->orchestrator->status( (string) $request['token'], $this->json( $request ) ) );
 	}
 
 	public function cross_sale( \WP_REST_Request $request ): \WP_REST_Response {

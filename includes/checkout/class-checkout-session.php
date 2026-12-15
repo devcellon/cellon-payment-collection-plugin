@@ -11,6 +11,8 @@
  *   held        the API refused the payment account at confirm (INVALID_PAYMENT_ACCOUNT / PAYMENT_ACCOUNT_INACTIVE):
  *               the provider may hold the money, nothing was recorded; only a paid quiz result resolves it
  *   charged     a card token charge was accepted (approved or 3DS); its confirm has not run yet
+ *   unanswered  the browser sent the payment to the provider itself (Adyen Web) and never got the answer (connection
+ *               lost): the provider may have taken the money, and its webhook then records the sale
  *   failed      resolved as not paid
  *   succeeded   the API recorded the sale
  *
@@ -26,7 +28,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class Checkout_Session {
 
 	/** Statuses that block a new attempt until the payment status was checked. */
-	const UNRESOLVED = [ 'confirming', 'pending', 'unknown', 'rejected', 'held', 'charged' ];
+	const UNRESOLVED = [ 'confirming', 'pending', 'unknown', 'rejected', 'held', 'charged', 'unanswered' ];
 
 	/** @var string 64 hex characters */
 	public $token;

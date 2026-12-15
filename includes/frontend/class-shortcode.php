@@ -320,6 +320,8 @@ final class Shortcode {
 			],
 			'successUrl'   => $context->redirect_url( '' ),
 			'verifyMaxMs'  => self::verify_max_ms(),
+			// A payment the provider never answered (connection lost after Pay): how long the page asks before a new one
+			'unansweredMs' => ( Payment_Orchestrator::unanswered_wait() + 60 ) * 1000,
 			'quizResultId' => (string) $context->quiz_result_id, // analytics keys (first_sale_fronted_<id>), as the themes use it
 			'site'         => [
 				'site'         => $profile['site'],

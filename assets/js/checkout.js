@@ -199,9 +199,35 @@
             emailInput.addEventListener("input", function () { liveCheck(emailInput.value); });
         }
 
+        // ---- a payment a gateway's SDK sent to the provider itself (Adyen Web): until its answer came, the provider may
+        // have taken the money and the server knows nothing. Kept in this browser for this quiz result, with the checkout
+        // that opened it, so a reload asks about that payment first instead of showing a form to pay again
+        var sentKey = config.quizResultId ? "cpc_payment_sent:" + config.quizResultId : "";
+        var sent = null;
+        function readSent() {
+            try { sent = sentKey ? JSON.parse(window.localStorage.getItem(sentKey) || "null") : null; } catch (e) { sent = null; }
+            return sent && sent.rest && sent.provider && sent.reference ? sent : null;
+        }
+        function keepSent(value) {
+            sent = value;
+            try {
+                if (!sentKey) return;
+                if (value) window.localStorage.setItem(sentKey, JSON.stringify(value));
+                else window.localStorage.removeItem(sentKey);
+            } catch (e) { /* private mode: this page view still knows */ }
+        }
+        /** The status question about it; the server then answers "not paid" only once its webhook had time to land. */
+        function askAbout(payment) {
+            return payment ? { unanswered: { provider: payment.provider, reference: payment.reference } } : {};
+        }
+
         /** Handed to every gateway's mount context. */
         var page = {
             email: typedEmail,
+            paymentSent: function (provider, reference, email) {
+                keepSent({ rest: config.rest, provider: provider, reference: reference, email: email || "", at: Date.now() });
+            },
+            paymentAnswered: function () { keepSent(null); },
             // The page's email check (with its error message), for a gateway whose form can submit without the
             // page's Pay button (Adyen Drop-in: Enter in the card form)
             emailOk: function () { return emailOk(true); },
@@ -255,7 +281,7 @@
         }
 
         function verifyPayment() {
-            return rest.status().then(function (data) {
+            return rest.status(askAbout(sent)).then(function (data) {
                 lastStatus = data;
                 if (data && data.paid === true) return true;
                 if (data && data.paid === false) return false;
@@ -358,6 +384,7 @@
         function succeed(result, client) {
             if (done) return;
             done = true;
+            keepSent(null);
             var data = (result && result.data) || {};
             var slug = (result && result.gateway) || data.gateway || "";
             var url = data.redirect_url || (lastStatus && lastStatus.redirect_url) || config.successUrl;
@@ -380,6 +407,7 @@
         function verifyEnded(paid) {
             if (done) return;
             done = true;
+            if (paid === false) keepSent(null); // still unknown: kept, the page asks on after the reload
             var event = emit(root, "verify-end", { paid: paid });
             if (!event.defaultPrevented) window.location.reload();
         }
@@ -500,6 +528,41 @@
             emit(root, "mounted", { gateways: units.map(function (unit) { return unit.gateways; }) });
         }
 
+        /**
+         * An earlier page view sent a payment to the provider and never got its answer: no form, the same "do not pay
+         * again", and the checkout that opened it is asked until the sale is recorded (the next page) or the server says
+         * it was not paid (then the form shows).
+         */
+        function waitForSent(payment) {
+            var client = CP.restClient(payment.rest);
+            var parts = Array.prototype.map.call(root.querySelectorAll(".cpc-express, .cpc-line, .cpc-box, .cpc-reveal"), function (el) {
+                var was = { el: el, hidden: el.hidden };
+                el.hidden = true;
+                return was;
+            });
+            if (emailInput && payment.email) emailInput.value = payment.email; // saved on the customer once it is paid
+            say(messages.verify || CP.defaultMessages.verify, "success");
+            function payAgain() {
+                keepSent(null);
+                parts.forEach(function (part) { part.el.hidden = part.hidden; });
+                say(messages.next_gateway || CP.defaultMessages.next_gateway);
+                mountAll();
+            }
+            function ask() {
+                return client.status(askAbout(payment)).then(function (data) {
+                    if (data && data.paid === true) return succeed({ gateway: payment.provider, accountId: null, data: data }, client);
+                    if (data && data.paid === false) return payAgain();
+                    return CP.wait(5000).then(ask);
+                }, function (error) {
+                    // The server no longer knows that checkout, and the wait is over
+                    var gone = error && error.status >= 400 && error.status < 500 && error.status !== 409;
+                    if (gone && Date.now() - payment.at > (config.unansweredMs || 660000)) return payAgain();
+                    return CP.wait(5000).then(ask);
+                });
+            }
+            return ask();
+        }
+
         // ---- back from a provider redirect (3DS, Alipay): confirm it on the checkout that created it
         var resume = config.resume;
         var resumeDef = resume && resume.provider ? CP.gateway(resume.provider) : null;
@@ -530,6 +593,12 @@
                 succeed({ gateway: resume.provider, accountId: resumeAccount, data: data }, resumeClient);
             }).catch(function (error) {
                 cleanUrl();
+                // The confirm got lost and the provider's webhook records the sale: ask about it, never a new form first
+                if (resumeDef.resume.webhook && CP.noAnswer(error)) {
+                    preloader(site, false);
+                    keepSent({ rest: resume.rest, provider: resume.provider, reference: resume.reference, email: "", at: Date.now() });
+                    return waitForSent(sent);
+                }
                 // The gateway cannot tell whether the provider took the money (Adyen: this tab did not open the session):
                 // never a new payment first. The provider's webhook records it; the server is asked until it knows
                 if (error && error.isGatewayError && error.code === "outcome_unknown") {
@@ -557,6 +626,8 @@
             cleanUrl();
             say(labels.redirect_failed || "Payment failed");
         }
+        var unanswered = readSent();
+        if (unanswered) return waitForSent(unanswered);
         mountAll();
     }
 

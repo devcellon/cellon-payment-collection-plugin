@@ -31,7 +31,8 @@
  *     analytics: { referenceKey: "" },// dataLayer first_sale_fronted gets { [referenceKey]: reference }
  *     resume: null,                   // back from a provider redirect: { params: [query keys], body: fn(reference, options) }
  *                                     // body returns the confirm's fields, or a promise of them; a GatewayError
- *                                     // "outcome_unknown" makes the page wait for the server (never a new payment)
+ *                                     // "outcome_unknown" makes the page wait for the server (never a new payment);
+ *                                     // webhook: true does so too when the confirm itself got no answer
  *   });
  *
  * Every setting except slug / mount may also be a function (options, gateway) returning the value, for
@@ -48,7 +49,10 @@
  *             ({ three_ds: "skipped" } | { three_ds: "evervault", three_ds_session_id, status }), nothing charged
  *   events    { ready, processing, succeeded(result), failed(failure), cancelled, accountChanged(gateway) }
  *   page      { email(), reportEmail(address), emailOk() }  emailOk: the page's email check with its message (true when
- *             the page asks for none), for a form that can submit without the page's Pay button
+ *             the page asks for none), for a form that can submit without the page's Pay button;
+ *             { paymentSent(provider, reference, email), paymentAnswered() } for a gateway whose SDK sends the payment to
+ *             the provider itself: from paymentSent on the money may be taken, so without an answer the page (also after
+ *             a reload) asks the server about it and shows no form to pay again
  */
 (function (window, document) {
     "use strict";
@@ -142,6 +146,11 @@
         return code === "PAYMENT_ACCOUNT_INACTIVE" || code === "INVALID_PAYMENT_ACCOUNT";
     };
 
+    /** A request of ours that got no usable answer: no connection, or a server error. What it was about stays open. */
+    CP.noAnswer = function (error) {
+        return !!(error && error.isApiError && (!error.status || error.status >= 500));
+    };
+
     CP.toFailure = function (slug, error, fallbackStage) {
         if (error && error.isGatewayError) {
             return { gateway: slug, stage: error.stage, code: error.code, message: error.message, raw: error.raw };
@@ -224,7 +233,8 @@
         return {
             base: base,
             post: function (path, body) { return CP.post(base + path, body); },
-            status: function () { return CP.post(base + "/status", {}); },
+            /** body: { unanswered: { provider, reference } } for a payment the provider never answered */
+            status: function (body) { return CP.post(base + "/status", body || {}); },
             provider: provider,
             /** The api object a gateway's mount context gets. */
             forGateway: function (gateway, checkout) {
