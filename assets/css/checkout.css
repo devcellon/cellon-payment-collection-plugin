@@ -108,8 +108,15 @@
 .cpc-email__label { display: block; font-size: 14px; font-weight: 600; color: #121212; margin: 0 0 6px; text-align: left; }
 .cpc-email__input { width: 100%; height: 48px; padding: 0 14px; font-size: 16px; color: #121212; background: #fff; border: 1px solid #c9ced4; border-radius: 8px; box-sizing: border-box; }
 .cpc-email__input::placeholder { color: #888; }
+/* Above Adyen's card form: the same label weight as its "Card number" */
+.cpc-email:has(+ .cpc-box[data-gateway="adyen"]) .cpc-email__label { font-weight: 500; }
+/* As much space under "Or Pay with Card" as the themes put above it. On the line, not on the email: a theme sets the
+ * email's own margin, and a page that hides the line gets no gap */
+.cpc-checkout .cpc-line:has(+ .cpc-email:not([hidden])) { margin-bottom: 12px; }
 
 .cpc-actions { margin-top: 30px; overflow: hidden; }
+/* "Total today: …" with the renewal price under it: both on the left at every width (the dialog centres its text) */
+.cpc-actions .price.sub_txt { text-align: left; }
 .cpc-pay:disabled, .cpc-cross-sale button:disabled { opacity: .55; cursor: default; }
 .cpc-skip { padding: 10px 14px; border: 1px solid #d6dee2; border-radius: 10px; background: #fff; cursor: pointer; }
 
