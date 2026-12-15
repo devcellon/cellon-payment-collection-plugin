@@ -2,7 +2,7 @@
  *
  * As the Nexus guide "Adyen checkout: funnel integration guide" (v0.1) describes it. When the form loads, Nexus opens an
  * Adyen session (…/providers/adyen/intent → the shared initiate). Adyen Web takes the payment in the page with it: the
- * card form in this box (number, expiry, CVC; no name, no address; 3-D Secure inside the form when the bank asks) and
+ * card form in this box (number, expiry, CVC; no name, no address; the bank's 3-D Secure page as a popup over the page) and
  * the Apple Pay / Google Pay buttons in the page's wallet container, next to PayPal, where Stripe's wallets show (no
  * container: above the card form). The page never holds an Adyen API key and never claims a result: when Adyen Web
  * reports the payment completed, its sessionResult goes to …/providers/adyen/confirm and Nexus reads the result from
@@ -89,17 +89,19 @@
     }
 
     var BANK_PAGE = ".adyen-checkout__threeds2__challenge";
-    var BANK_POPUP = "cellon-adyen__wallet--bank";
+    var CARD_BANK = "cpc-adyen--bank";
+    var WALLET_BANK = "cellon-adyen__wallet--bank";
 
     /**
-     * A wallet's slot as a popup over the page (open) or back in the row: Adyen draws the bank's 3-D Secure page for a
-     * wallet payment in that slot, in place of the button. The slot goes into the browser's top layer (popover), so no
-     * dialog, fixed header or clipping box of the page covers it, and the bank's iframe is never moved (moving it
-     * would reload it). Without popover support the class alone makes it a fixed layer (checkout.css).
+     * Where Adyen drew the bank's 3-D Secure page, as a popup over the page (open) or back in place: the card form's
+     * box (the page replaces the form) or a wallet's slot (in place of the button). The box goes into the browser's
+     * top layer (popover), so no dialog, fixed header or clipping box of the page covers it, and the bank's iframe is
+     * never moved (moving it would reload it). Without popover support the class alone makes it a fixed layer
+     * (checkout.css).
      */
-    function bankPopup(box, open) {
-        if (box.classList.contains(BANK_POPUP) === open) return;
-        box.classList.toggle(BANK_POPUP, open);
+    function bankPopup(box, popupClass, open) {
+        if (box.classList.contains(popupClass) === open) return;
+        box.classList.toggle(popupClass, open);
         if (typeof box.showPopover !== "function") return;
         try {
             if (open) {
@@ -191,15 +193,23 @@
                     if (data && data.componentType === "3DS2Challenge") bankShown = true;
                 }
 
-                // A wallet's bank page: a popup while the payment runs; shut once it ended (paid, refused, left),
-                // until the next payment
-                var bankDone = false;
-                function syncBank(wallet) {
-                    bankPopup(wallet.box, !bankDone && !!wallet.box.querySelector(BANK_PAGE));
+                // The bank's page (card form or wallet): a popup while the payment runs; shut once it ended (paid,
+                // refused, left), until the next payment
+                var bankDone = false, bankBoxes = [];
+                function syncBank(target) {
+                    bankPopup(target.box, target.popupClass, !bankDone && !!target.box.querySelector(BANK_PAGE));
+                }
+                function watchBank(box, popupClass) {
+                    var target = { box: box, popupClass: popupClass, watch: null };
+                    bankBoxes.push(target);
+                    if (typeof MutationObserver === "function") {
+                        target.watch = new MutationObserver(function () { syncBank(target); });
+                        target.watch.observe(box, { childList: true, subtree: true });
+                    }
                 }
                 function closeBank() {
                     bankDone = true;
-                    wallets.forEach(function (wallet) { bankPopup(wallet.box, false); });
+                    bankBoxes.forEach(function (target) { bankPopup(target.box, target.popupClass, false); });
                 }
 
                 var slot = document.createElement("div");
@@ -313,9 +323,9 @@
                     var walletError = function (error) { onAdyenError(error, true); };
                     var googlepay = {
                         emailRequired: true,
-                        // The bank's page of a wallet payment shows as a popup: its larger size (500 × 600), no
-                        // scrollbar inside (the card form keeps Adyen's default, 390 × 400)
-                        challengeWindowSize: "03",
+                        // The bank's page shows as a popup and fills its card ("05"; checkout.css sizes the card), as
+                        // the card form's (Adyen_Provider)
+                        challengeWindowSize: "05",
                         onError: walletError,
                         onAuthorized: function (data, actions) {
                             var event = data && data.authorizedEvent;
@@ -331,7 +341,7 @@
                     }
                     var applepay = {
                         requiredShippingContactFields: ["email"],
-                        challengeWindowSize: "03",
+                        challengeWindowSize: "05",
                         onError: walletError,
                         onAuthorized: function (data, actions) {
                             var payment = data && data.authorizedEvent && data.authorizedEvent.payment;
@@ -353,6 +363,8 @@
                             onConfigSuccess: markReady,
                         }));
                         card.mount(slot);
+                        // The bank's page replaces the card form in this box: a popup
+                        watchBank(slot, CARD_BANK);
                     }
 
                     // Apple Pay / Google Pay: the page's wallet container (the express row, next to PayPal), else
@@ -379,10 +391,7 @@
                         };
                         wallet.box.className = "cellon-adyen__wallet cellon-adyen__wallet--" + type;
                         // The bank's page appears in this slot (Adyen mounts it where the button was): a popup
-                        if (typeof MutationObserver === "function") {
-                            wallet.watch = new MutationObserver(function () { syncBank(wallet); });
-                            wallet.watch.observe(wallet.box, { childList: true, subtree: true });
-                        }
+                        watchBank(wallet.box, WALLET_BANK);
                         wallets.push(wallet);
                         return Promise.resolve().then(function () { return wallet.component.isAvailable(); }).then(function () {
                             if (!live) return;
@@ -416,12 +425,14 @@
                         destroy: function () {
                             live = false;
                             if (!paying) forget(session.id);
+                            bankBoxes.forEach(function (target) {
+                                if (target.watch) target.watch.disconnect();
+                                bankPopup(target.box, target.popupClass, false);
+                            });
                             if (card) {
                                 try { card.unmount(); } catch (e) { /* ignore */ }
                             }
                             wallets.forEach(function (wallet) {
-                                if (wallet.watch) wallet.watch.disconnect();
-                                bankPopup(wallet.box, false);
                                 try { wallet.component.unmount(); } catch (e) { /* never mounted */ }
                                 if (wallet.box.parentNode) wallet.box.parentNode.removeChild(wallet.box);
                             });

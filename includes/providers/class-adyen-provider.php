@@ -276,8 +276,10 @@ class Adyen_Provider extends Abstract_Provider {
 			'holderNameRequired'     => false,
 			'billingAddressRequired' => false,
 			'showBrandIcon'          => true,
-			// 390 × 400 px (Adyen's default); checkout.css narrows it on small screens
-			'challengeWindowSize'    => (string) apply_filters( 'cellon_payment_collection_adyen_challenge_window', '02', $env ),
+			// The bank's 3-D Secure page, shown as a popup (as the wallets'): '05' = the page fills the popup's card,
+			// which checkout.css sizes (at most 500 × 720, never larger than the screen), so no part of it is cut off.
+			// A fixed size ('02' = Adyen's default 390 × 400, '03' = 500 × 600) cuts off a taller bank page
+			'challengeWindowSize'    => (string) apply_filters( 'cellon_payment_collection_adyen_challenge_window', '05', $env ),
 			'placeholders'           => [
 				'cardNumber'              => '1234 1234 1234 1234',
 				'expiryDate'              => 'MM/YY',
