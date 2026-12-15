@@ -85,6 +85,9 @@
 /* No "All fields are required unless marked otherwise." line: every field here is required (the card form always
  * draws it; its showFormInstruction option does nothing in Adyen Web 6.50) */
 .cpc-adyen .adyen-checkout-form-instruction { display: none; }
+/* No row of accepted card brands under the card number (Adyen Web 6.50 always draws it, no option turns it off);
+ * the brand Adyen detects still shows inside the card number field (showBrandIcon) */
+.cpc-adyen .adyen-checkout__card__brands { display: none; }
 /* Adyen Web draws the card brands as list items: a theme's list marker (iqpro checkout-v2.css puts a check mark
  * before every `.card.payment__order ul > li`) must not reach them */
 .cpc-box[data-gateway="adyen"] .cpc-adyen ul > li::before,
