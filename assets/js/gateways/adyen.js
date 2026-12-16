@@ -9,13 +9,16 @@
  * Adyen itself. If the browser closes first, Adyen's webhook records the sale.
  *
  * Pay: the page's Pay button submits the card (the card form has no pay button); a wallet button pays on its own.
- * A refusal shows a fresh form (a new session), never the next provider: Adyen tells the page only Refused, Cancelled
- * or Error, never why, so it cannot be matched to the Stripe codes that move on (core.js NEXT_GATEWAY_ONLY). Only Error
- * moves on; a refusal right after the bank's 3-D Secure page is a failed 3-D Secure (this form again, see failedCode).
+ * Refused and Error move on to the next provider (core.js NEXT_GATEWAY_ONLY). Adyen tells the page only Refused,
+ * Cancelled or Error, never why, so a refusal cannot be matched to the Stripe codes that move on: every one does. On the
+ * last provider a refusal shows a fresh form (a new session) instead. Cancelled (the bank's 3-D Secure page was left)
+ * always shows this form again.
  *
  * No answer (the connection dropped after Pay) is not a refusal: Adyen may have taken the money. Adyen Web then calls
- * onError and right after it onPaymentFailed, with the same error and no resultCode; only the first counts. No form to
- * pay again, not this one and not another provider's, until the server knows (page.paymentSent, checkout.js).
+ * onError and right after it onPaymentFailed, with the same error and no resultCode; only the first counts. The page
+ * keeps that payment (page.paymentSent, checkout.js) and the next try uses the same session: Adyen takes one payment per
+ * session. If it took the first one, it refuses the second (422, errorCode 14_0422) and the page waits for the webhook;
+ * if not (it never arrived, or was refused), the second one pays. Another provider's form waits for the webhook first.
  *
  * Email (dummy-email checkouts): for the card, the page's email field (checked before the card pays); for a wallet,
  * the address of its sheet. It goes to Adyen as shopperEmail when the customer pays (Visa and JCB want it for 3-D
@@ -81,15 +84,14 @@
     }
 
     /**
-     * A failed result: the kind core.js decides on. Adyen gives the page no reason (its whole answer is the resultCode),
-     * so a refusal right after the bank's own page (its 3-D Secure challenge, or a redirect to it) counts as the bank
-     * not confirming the payment: this form again, as a failed 3-D Secure on every other gateway. Another gateway
-     * would ask the same bank.
+     * A failed result: the kind core.js decides on. Adyen gives the page no reason (its whole answer is the resultCode).
+     * A refusal right after the bank's own page (its 3-D Secure challenge, or a redirect to it) moves on like any other,
+     * as it may be a wrong password or a do-not-honor; where this form stays, it says the bank did not confirm.
      */
     function failedCode(resultCode, afterBank) {
         if (resultCode === "Cancelled") return "payment_3ds_failed"; // the bank's step was left: try again on this form
         if (resultCode === "Error") return "adyen_error";
-        return afterBank ? "payment_3ds_failed" : "payment_declined"; // Refused
+        return afterBank ? "refused_after_bank" : "payment_declined"; // Refused
     }
 
     /**
@@ -103,6 +105,12 @@
         var status = Number(answer.status);
         if (status >= 500) return ["validation", "configuration", "security"].indexOf(answer.errorType) !== -1;
         return status >= 400 && status !== 408 && status !== 409 && status !== 429;
+    }
+
+    /** On a session used again: Adyen took its payment already ("The provided session identifier or data is invalid"). */
+    function sessionSpent(error) {
+        var answer = (error && error.cause) || {};
+        return answer.errorCode === "14_0422" || /session identifier/i.test(String((error && error.message) || ""));
     }
 
     var BANK_PAGE = ".adyen-checkout__threeds2__challenge";
@@ -173,14 +181,27 @@
     }
 
     function mount(ctx) {
-        var gateway = ctx.gateway, host = ctx.host, api = ctx.api, events = ctx.events, page = ctx.page || {};
+        var page = ctx.page || {};
+        var again = page.unansweredSession ? page.unansweredSession(SLUG) : null;
+        if (!again) return open(ctx, null);
+        return open(ctx, again).catch(function () {
+            // That session is over (Adyen keeps it for an hour): a new one, and the page waits for the first payment
+            page.sessionEnded(SLUG);
+            return open(ctx, null);
+        });
+    }
+
+    /** again: { intent, rest } of a payment that got no answer: its session once more, on the checkout that opened it. */
+    function open(ctx, again) {
+        var gateway = ctx.gateway, host = ctx.host, events = ctx.events, page = ctx.page || {};
+        var api = again ? CP.restClient(again.rest).forGateway(gateway, ctx.checkout) : ctx.api;
         var settings = ctx.options || {};
         var allowed = Array.isArray(settings.methods) && settings.methods.length ? settings.methods : ["scheme"].concat(WALLETS);
 
         var fields = { return_url: returnUrl() };
         if (settings.locale) fields.shopper_locale = settings.locale;
 
-        return api.intent(fields).catch(function (error) { throw CP.atStage("intent", error); }).then(function (intent) {
+        return (again ? Promise.resolve(again.intent) : api.intent(fields)).catch(function (error) { throw CP.atStage("intent", error); }).then(function (intent) {
             var session = intent && intent.session;
             var clientKey = (intent && intent.clientKey) || gateway.publicKey || "";
             var environment = String((intent && intent.environment) || "").toLowerCase();
@@ -205,16 +226,18 @@
                 var walletEmail = "", payEmail = "";
                 var card = null, wallets = [];
 
-                // The payment goes to Adyen from this page: from sent() on Adyen may take the money. answered(): it did
-                // not (refused, left, or still waiting for the bank), or the server has the result
-                function sent() { if (page.paymentSent) page.paymentSent(SLUG, session.id, payEmail); }
-                function answered() { if (page.paymentAnswered) page.paymentAnswered(); }
+                // The payment goes to Adyen from this page: from sent() on Adyen may take the money (taken: it did).
+                // answered(): it did not (refused, left, or still waiting for the bank), or the server has the result.
+                // open: Adyen accepted a payment on this session, so an earlier one on it took nothing
+                function sent(taken) { if (page.paymentSent) page.paymentSent(SLUG, session.id, payEmail, taken ? null : intent); }
+                function answered(open) { if (page.paymentAnswered) page.paymentAnswered(open ? session.id : ""); }
+                var giveUp = null; // a session used again that does not open: the new one takes over
 
                 /** Adyen drew the bank's 3-D Secure page for this payment (in the card form or a wallet's slot). */
                 function onActionHandled(data) {
                     if (!data || data.componentType !== "3DS2Challenge") return;
                     bankShown = true;
-                    answered(); // nothing is taken before the customer passed it: a reload may start over
+                    answered(true); // nothing is taken before the customer passed it: a reload may start over
                 }
 
                 // The bank's page (card form or wallet): a popup while the payment runs; shut once it ended (paid,
@@ -265,7 +288,8 @@
                     beforeSubmit: function (data, component, actions) {
                         var type = data && data.paymentMethod && data.paymentMethod.type;
                         var wallet = WALLETS.indexOf(type) !== -1;
-                        if (!live || paying) return actions.reject();
+                        // Not while a payment is being checked (Enter in the card form, a wallet button)
+                        if (!live || paying || (page.checking && page.checking())) return actions.reject();
                         // The card needs the page's address (dummy-email checkouts); Enter in the card form skips the
                         // page's Pay button, so it is checked here too
                         if (!wallet && page.emailOk && !page.emailOk()) return actions.reject();
@@ -284,7 +308,7 @@
                             actions.resolve(payEmail && settings.shopperEmail !== false ? assign({}, data, { shopperEmail: payEmail }) : data);
                         };
                         // An earlier payment the bank had not decided: once more, is it recorded by now?
-                        var asked = page.beforePay ? page.beforePay() : null;
+                        var asked = page.beforePay ? page.beforePay(SLUG) : null;
                         if (!asked) return send();
                         asked.then(function (pay) {
                             if (pay && live) return send();
@@ -295,7 +319,7 @@
 
                     /** To the bank's own page (a 3-D Secure redirect): nothing is taken before the customer passed it. */
                     beforeRedirect: function (resolve) {
-                        answered();
+                        answered(true);
                         resolve();
                     },
 
@@ -303,7 +327,7 @@
                     onPaymentCompleted: function (result) {
                         paying = false;
                         closeBank();
-                        sent(); // after the bank's page too
+                        sent(true); // after the bank's page too
                         if (!result || !result.sessionResult) {
                             // Nothing to confirm with: Adyen's webhook records it; the checkout asks the server
                             events.failed({ stage: "confirm", code: "outcome_unknown", message: "Adyen gave no session result", raw: result });
@@ -328,7 +352,7 @@
                         bankShown = false;
                         if (errorSeen) return; // the error onAdyenError already handled, not a refusal
                         var code = result && result.resultCode;
-                        if (code) answered(); else sent();
+                        if (code) answered(true); else sent();
                         if (!live) return;
                         if (!code) {
                             events.failed({ stage: "payment", code: "outcome_unknown", message: "Adyen gave no result", raw: result });
@@ -352,22 +376,32 @@
                         closeBank();
                         // The customer left the bank's step, or Adyen's API rejected the payment: nothing charged, a
                         // fresh form. Anything else after paying started: Adyen may have charged, the checkout asks the
-                        // server first
-                        var code = name === "CANCEL" ? "payment_3ds_failed" : rejectedByApi(error) ? "payment_declined" : "outcome_unknown";
-                        if (code === "outcome_unknown") sent(); else answered();
+                        // server first. So it does when this session's earlier payment turns out to be taken
+                        var taken = !!again && sessionSpent(error);
+                        var code = name === "CANCEL" ? "payment_3ds_failed" : !taken && rejectedByApi(error) ? "payment_declined" : "outcome_unknown";
+                        if (code === "outcome_unknown") sent(taken); else answered();
                         events.failed({ stage: "payment", code: code, message: message, raw: error });
                         return;
                     }
                     if (name === "CANCEL") return events.cancelled(); // a wallet's sheet closed
                     // Before the card form showed: this provider cannot be used. A wallet that could not start: the
                     // card (and the other wallet) still work
-                    if (!ready && !wallet) events.failed({ stage: "load", code: "sdk_error", message: message, raw: error });
+                    if (ready || wallet) return;
+                    if (giveUp) return giveUp(error);
+                    events.failed({ stage: "load", code: "sdk_error", message: message, raw: error });
                 }
 
-                return web.AdyenCheckout(core).catch(function (error) {
+                var starting = web.AdyenCheckout(core);
+                if (again) starting = Promise.race([starting, new Promise(function (resolve, reject) { giveUp = reject; })]);
+                return starting.catch(function (error) {
+                    if (again) {
+                        live = false;
+                        if (slot.parentNode) slot.parentNode.removeChild(slot);
+                    }
                     // A wrong client key, or this page's origin not allowed on it
                     throw CP.GatewayError("load", "sdk_init_failed", (error && error.message) || "Adyen Web could not start", error);
                 }).then(function (checkout) {
+                    giveUp = null;
                     var offered = ((checkout.paymentMethodsResponse && checkout.paymentMethodsResponse.paymentMethods) || [])
                         .filter(function (method) { return method && allowed.indexOf(method.type) !== -1; });
                     var types = offered.map(function (method) { return method.type; });
@@ -565,7 +599,7 @@
         email: "page",
         // reopenOnEmail: a new address on the page opens a new session with it (the form reloads)
         emailAtIntent: function (options) { return !!(options && options.reopenOnEmail); },
-        // A refused session payment: a fresh form, with a new session, for the next try
+        // A session payment that failed and stays here: a fresh form, with a new session, for the next try
         remountOnRetry: true,
         analytics: { referenceKey: "adyen_session_id" },
         // webhook: Adyen tells Nexus too, so a confirm that got lost is waited for, never paid again

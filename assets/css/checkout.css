@@ -7,6 +7,9 @@
 .cpc-box[data-status="succeeded"] .cpc-host { display: none; }
 /* Another box is taking a payment: this one waits (the server refuses a second payment as well). */
 .cpc-box[data-locked] { opacity: .45; pointer-events: none; }
+/* A payment is being checked ("do not pay again"): the form and the wallet buttons stay on the page, not usable. */
+.cpc-box[data-status="verify"] .cpc-host,
+.cpc-checkout:has(.cpc-box[data-status="verify"]) .cpc-wallets { opacity: .45; pointer-events: none; }
 
 /* Express buttons (Stripe wallets: Google Pay / Apple Pay, PayPal). The plugin owns this layout, so the
  * themes' old #gpay_btn / #paypal-button-container widths and margins cannot break it on any site.

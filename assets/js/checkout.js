@@ -23,6 +23,8 @@
     var SHOWN = ["ready", "processing", "verify", "succeeded"]; // a gateway's form is on the page
     var PENDING_KEEP_MS = 86400000; // an undecided payment is remembered for a day
     var PENDING_ASK_MS = 4000;      // how long Pay waits for the last question about it
+    var SESSION_MS = 3000000;       // a provider's session is used again for 50 minutes (Adyen keeps it for an hour)
+    var SESSION_CHECK_MS = 15000;   // and after a lost answer the customer can try again on it this soon
     var EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
     function emit(el, name, detail) {
@@ -151,8 +153,15 @@
 
         function say(text, kind) {
             if (!response) return;
-            // Nothing else to say while an earlier payment is still undecided: the page says that
-            if (!text && pending && !done && !paying()) text = messages.pending || CP.defaultMessages.pending;
+            pendingShown = false;
+            // Nothing else to say while an earlier payment is not confirmed: the page says what to do about it, one thing
+            // at a time. Wait while it is being checked, then try again
+            if (!text && pending && !done && !paying()) {
+                var wait = holdLeft() > 0;
+                pendingShown = true;
+                text = wait ? messages.verify || CP.defaultMessages.verify : messages.pending || CP.defaultMessages.pending;
+                kind = wait ? "success" : "error";
+            }
             response.innerHTML = text ? '<p class="wpf_form_notices wpf_form_notice_' + (kind || "error") + '"></p>' : "";
             if (text) response.firstChild.textContent = text;
         }
@@ -218,7 +227,7 @@
 
         // ---- a payment a gateway's SDK sent to the provider itself (Adyen Web): until its answer came, the provider may
         // have taken the money and the server knows nothing. Kept in this browser for this quiz result, with the checkout
-        // that opened it, so a reload asks about that payment first instead of showing a form to pay again
+        // that opened it: after a reload it is one more payment the form waits for (pending, below)
         var sentKey = config.quizResultId ? "cpc_payment_sent:" + config.quizResultId : "";
         var sent = null;
         function stored(key) {
@@ -244,18 +253,55 @@
             return payment ? { unanswered: { provider: payment.provider, reference: payment.reference } } : {};
         }
 
-        // ---- a payment the provider has not decided yet (CP.stillPending, e.g. Adyen "Received"). The wait for it
-        // ends after a while and the form comes back, but the bank may still approve it. Kept in this browser too, so the
-        // form never comes back without a word: the page says so, goes on by itself once that payment is recorded, and
-        // asks about it once more before another payment starts. The form itself is never closed for it
+        // ---- a payment that was not confirmed, on any gateway: the provider has not decided it yet (CP.stillPending,
+        // e.g. Adyen "Received"), or its answer got lost. The wait for it ends after a while and the form comes back.
+        // Kept in this browser too, so the form never comes back without a word: the page says to try again and the Pay
+        // button too, it goes on by itself once that payment is recorded, and it asks about it once more before another
+        // payment starts. The form itself is never closed for it.
+        // hold: its answer got lost, so the money may be taken already. Until config.holdMs since that payment (time for
+        // its sale to be recorded) the page says to wait, and another payment starts only after that.
+        // again: the provider's session of that payment (Adyen). The provider takes one payment per session, so its own
+        // form may try again on it at once, without that wait; every other form waits. taken: the provider has the money
+        // (it said so, or it refused a second payment on the session): the wait is config.unansweredMs
         var pendingKey = config.quizResultId ? "cpc_payment_pending:" + config.quizResultId : "";
         var pending = null;
         var pendingClient = null;
         var watching = false;
+        var holdMs = config.holdMs == null ? 90000 : config.holdMs;
+        var openedAt = Date.now();
+        var pendingShown = false; // the notice on the page is about that payment
+        var holdTimer = 0;
+        var repeat = null;        // that payment, while its provider's form uses its session again
+        function repeatable(slug) {
+            return !!(pending && pending.again && pending.provider === slug && Date.now() - pending.opened < SESSION_MS);
+        }
+        /** How long another payment on this gateway still waits (default: the card chain's gateway on the page). */
+        function holdLeft(slug) {
+            if (!pending || !pending.hold) return 0;
+            if (!slug) {
+                var state = chainUnit() && chainUnit().checkout.getState();
+                var first = state && state.active ? state.active : CP.normalizeGateways(config.chain)[0];
+                slug = first ? first.slug : "";
+            }
+            return repeatable(slug) ? 0 : pending.at + (pending.taken ? config.unansweredMs || 660000 : holdMs) - Date.now();
+        }
         function keepPending(value) {
             pending = value;
             pendingClient = value ? CP.restClient(value.rest) : null;
             store(pendingKey, value);
+            pendingChanged();
+        }
+        /** Wait or try again: the notice and the Pay button follow, now and once the wait is over. */
+        function pendingChanged() {
+            clearTimeout(holdTimer);
+            if (holdLeft() > 0) holdTimer = setTimeout(pendingChanged, holdLeft() + 50);
+            if (done) return;
+            if (pendingShown && !paying()) say("");
+            units.forEach(function (unit) { unit.relabel(); });
+        }
+        /** The checkout a gateway's payment belongs to: this page's, or the one that opened the session used again. */
+        function clientOf(slug) {
+            return repeat && repeat.provider === slug ? CP.restClient(repeat.rest) : rest;
         }
         function readPending() {
             var value = stored(pendingKey);
@@ -271,9 +317,15 @@
          * longer has that one, this page's own, which finds the recorded sale of the same quiz result too.
          */
         function askPending() {
-            var client = pendingClient;
-            return client.status().then(function (data) {
-                return data && data.paid === true ? { client: client, data: data } : null;
+            var client = pendingClient, payment = pending;
+            return client.status(askAbout(payment.reference ? payment : null)).then(function (data) {
+                if (data && data.paid === true) return { client: client, data: data };
+                // The checkout that opened it knows it was not paid (this page's own knows nothing of it): no more waiting
+                if (data && data.paid === false && client !== rest && pending === payment && payment.hold) {
+                    payment.hold = false;
+                    keepPending(payment);
+                }
+                return null;
             }, function (error) {
                 if (!error || error.status !== 410 || client === rest) return null;
                 pendingClient = rest;
@@ -303,15 +355,24 @@
         }
         /**
          * Before a payment starts. null: nothing to ask, pay. Else a promise: true = pay, false = the earlier payment is
-         * recorded by now and the page moves on. A slow or missing answer never holds the customer up.
+         * recorded by now and the page moves on. A slow or missing answer never holds the customer up; only right after a
+         * payment without an answer is it asked on, until its webhook had time (config.holdMs since that payment).
          */
-        function beforePay() {
+        function beforePay(slug) {
             if (done) return Promise.resolve(false);
             if (!pending) return null;
-            return Promise.race([askPending(), CP.wait(PENDING_ASK_MS)]).then(function (found) {
-                if (found && !done) pendingPaid(found);
-                return !done;
-            });
+            var held = holdLeft(slug) > 0;
+            if (held) say(messages.verify || CP.defaultMessages.verify, "success");
+            var ask = function () {
+                return Promise.race([askPending(), CP.wait(PENDING_ASK_MS)]).then(function (found) {
+                    if (found && !done) pendingPaid(found);
+                    if (done) return false;
+                    if (holdLeft(slug) > 0) return CP.wait(Math.min(5000, holdLeft(slug))).then(ask);
+                    if (held) say(site.processingNotice === false ? "" : messages.processing, "success");
+                    return true;
+                });
+            };
+            return ask();
         }
         /** The REST client of one box: a payment that starts at the server (not the intent a form loads with) asks first. */
         function payingRest(loading) {
@@ -321,7 +382,7 @@
                 ["intent", "pay", "threeDsSession", "chargeToken"].forEach(function (step) {
                     var send = api[step];
                     api[step] = function (fields, accountId) {
-                        var asked = loading() ? null : beforePay();
+                        var asked = loading() ? null : beforePay(gateway.slug);
                         if (!asked) return send(fields, accountId);
                         return asked.then(function (pay) { return pay ? send(fields, accountId) : new Promise(function () {}); }); // the page leaves
                     };
@@ -335,15 +396,34 @@
         var page = {
             email: typedEmail,
             beforePay: beforePay,
-            paymentSent: function (provider, reference, email) {
-                keepEmail(site, rest, email);
-                keepSent({ rest: config.rest, provider: provider, reference: reference, email: email || "", at: Date.now() });
+            // session: the intent's answer, when its session can be used again; null: the provider has the money
+            paymentSent: function (provider, reference, email, session) {
+                var client = clientOf(provider);
+                keepEmail(site, client, email);
+                keepSent({ rest: client.base, provider: provider, reference: reference, email: email || "", at: Date.now(), again: session || undefined, taken: session === null, opened: client === rest ? openedAt : repeat.opened });
             },
-            paymentAnswered: function () { keepSent(null); },
+            // reference: the provider accepted a new payment on this session, so the earlier one on it took nothing
+            paymentAnswered: function (reference) {
+                keepSent(null);
+                if (reference && pending && pending.reference === reference) keepPending(null);
+            },
+            /** { intent, rest } of a payment without an answer whose session this gateway's form uses again, else null. */
+            unansweredSession: function (provider) {
+                repeat = repeatable(provider) ? pending : null;
+                return repeat && { intent: repeat.again, rest: repeat.rest };
+            },
+            sessionEnded: function () {
+                repeat = null;
+                if (pending) keepPending(Object.assign({}, pending, { again: undefined }));
+            },
+            // A payment is being checked ("do not pay again"): a form that can submit on its own sends nothing now
+            checking: function () { return units.some(function (unit) { return unit.checkout.getState().status === "verify"; }); },
             // The page's email check (with its error message), for a gateway whose form can submit without the
             // page's Pay button (Adyen Drop-in: Enter in the card form)
             emailOk: function () { return emailOk(true); },
             reportEmail: function (address) {
+                // A field that just opened reports itself empty: not typing, the notice above it stays (the switch message)
+                var changed = (address || "") !== reportedEmail;
                 reportedEmail = address || "";
                 var trimmed = reportedEmail.trim();
                 // The next gateway gets the same address: the page's field shows it filled in, and the next
@@ -354,7 +434,7 @@
                 }
                 var chain = chainUnit();
                 if (chain && EMAIL_RE.test(trimmed)) chain.checkout.setOptions({ checkout: checkoutInput(trimmed) });
-                liveCheck(reportedEmail);
+                if (changed) liveCheck(reportedEmail);
             },
         };
 
@@ -392,10 +472,13 @@
             return null;
         }
 
-        function verifyPayment() {
-            return rest.status(askAbout(sent)).then(function (data) {
+        function verifyPayment(attempt) {
+            return clientOf(attempt.gateway).status(askAbout(sent)).then(function (data) {
                 lastStatus = data;
                 if (data && data.paid === true) return true;
+                // No answer from the provider: its webhook had its time, or its session can be used again. The page
+                // reloads, the form is back, and the page asks on
+                if (sent && Date.now() - sent.at > (sent.again ? Math.min(SESSION_CHECK_MS, holdMs) : holdMs)) return verifyEnded(null);
                 if (data && data.paid === false) return false;
                 return null;
             }, function (error) {
@@ -525,7 +608,12 @@
         function verifyEnded(paid) {
             if (done) return;
             done = true;
-            if (paid === false) keepSent(null); // still unknown: kept, the page asks on after the reload
+            // The form comes back with "try again" (pending). Still unknown: the page asks on after the reload
+            if (paid === false && sent) keepPending(sent);
+            if (paid === false) {
+                keepSent(null);
+                if (pending) keepPending(Object.assign({}, pending, { hold: false, again: undefined }));
+            }
             var event = emit(root, "verify-end", { paid: paid });
             if (!event.defaultPrevented) window.location.reload();
         }
@@ -557,13 +645,14 @@
                 verifyPayment: verifyPayment,
                 verifyMaxMs: config.verifyMaxMs,
                 onVerifyEnd: verifyEnded,
-                onSuccess: succeed,
+                onSuccess: function (result) { succeed(result, clientOf(result.gateway)); },
                 onAttemptFailed: function (attempt) {
                     var stage = attempt && attempt.failure && attempt.failure.stage;
                     // Only real payment failures count for analytics (not a provider that could not load)
                     if (stage === "payment" || stage === "confirm") analytics.failed(attempt.gateway);
-                    if (attempt.decision === "verify" && stage !== "intent" && CP.stillPending(attempt.failure)) {
-                        keepPending({ rest: config.rest, provider: attempt.gateway, email: EMAIL_RE.test(typedEmail()) ? typedEmail() : "", at: Date.now() });
+                    // (one the gateway reported as sent is kept already)
+                    if (attempt.decision === "verify" && stage !== "intent" && !sent) {
+                        keepPending({ rest: clientOf(attempt.gateway).base, provider: attempt.gateway, email: EMAIL_RE.test(typedEmail()) ? typedEmail() : "", at: Date.now(), hold: !CP.stillPending(attempt.failure) });
                     }
                     preloader(site, false);
                     emit(root, "attempt-failed", { box: isDirect ? "direct" : "chain", attempt: attempt });
@@ -583,6 +672,13 @@
                     emit(root, "exhausted", { box: isDirect ? "direct" : "chain", attempts: attempts });
                 },
             });
+
+            /** The Pay button says "Try again" after a payment that was not confirmed. */
+            function relabel() {
+                var text = messages.try_again == null ? CP.defaultMessages.try_again : messages.try_again; // "" keeps the normal text
+                var again = pending && holdLeft() <= 0 ? text : "";
+                if (payText) payText.textContent = checkout.getState().status === "processing" ? (labels.processing || payLabel) : again || payLabel;
+            }
 
             function render() {
                 var state = checkout.getState();
@@ -610,11 +706,13 @@
 
                 pay.hidden = !(state.needsPayButton && (state.status === "ready" || state.status === "processing"));
                 pay.disabled = state.status !== "ready";
-                if (payText) payText.textContent = state.status === "processing" ? (labels.processing || payLabel) : payLabel;
+                relabel();
                 actions.hidden = pay.hidden;
                 if (state.status === "failed" && isDirect) box.hidden = true;
 
+                var moved = !isDirect && !!previous.slug && previous.slug !== slug;
                 previous = { status: state.status, slug: slug, notice: text || "" };
+                if (moved && pending) pendingChanged(); // another gateway: its own wait for the earlier payment
                 syncLocks();
             }
 
@@ -632,7 +730,15 @@
             render();
             checkout.attach(host);
             box.cellonCheckout = checkout;
-            return { box: box, checkout: checkout, gateways: gateways, isDirect: isDirect };
+            return { box: box, checkout: checkout, gateways: gateways, isDirect: isDirect, relabel: relabel };
+        }
+
+        /** The card gateways after this one in the chain; none when a decline never switches (max_switches 0). */
+        function chainAfter(slug) {
+            var slugs = CP.normalizeGateways(config.chain).map(function (gateway) { return gateway.slug; });
+            var at = slugs.indexOf(slug);
+            if (at === -1 || policy.maxDeclineSwitches === 0) return [];
+            return config.chain.filter(function (detail) { return slugs.indexOf(String(detail.payment_provider_slug || "").toLowerCase()) > at; });
         }
 
         function mountAll() {
@@ -649,48 +755,6 @@
             watchPending();
             root.cellonCheckouts = units.map(function (unit) { return unit.checkout; });
             emit(root, "mounted", { gateways: units.map(function (unit) { return unit.gateways; }) });
-        }
-
-        /**
-         * An earlier page view sent a payment to the provider and never got its answer: no form, the same "do not pay
-         * again", and the checkout that opened it is asked until the sale is recorded (the next page) or the server says
-         * it was not paid (then the form shows). When the server no longer has that checkout, this page's own one is asked:
-         * it finds the recorded sale of the same quiz result too, but knows nothing of the payment, so its "not paid"
-         * counts only once the wait is over.
-         */
-        function waitForSent(payment) {
-            var client = CP.restClient(payment.rest);
-            var parts = Array.prototype.map.call(root.querySelectorAll(".cpc-express, .cpc-line, .cpc-box, .cpc-reveal"), function (el) {
-                var was = { el: el, hidden: el.hidden };
-                el.hidden = true;
-                return was;
-            });
-            if (emailInput && payment.email) emailInput.value = payment.email; // saved on the customer once it is paid
-            say(messages.verify || CP.defaultMessages.verify, "success");
-            function payAgain() {
-                keepSent(null);
-                parts.forEach(function (part) { part.el.hidden = part.hidden; });
-                say(messages.next_gateway || CP.defaultMessages.next_gateway);
-                mountAll();
-            }
-            function waited() { return Date.now() - payment.at > (config.unansweredMs || 660000); }
-            function ask() {
-                return client.status(askAbout(payment)).then(function (data) {
-                    if (data && data.paid === true) return succeed({ gateway: payment.provider, accountId: null, data: data }, client);
-                    if (data && data.paid === false && (client !== rest || waited())) return payAgain();
-                    return CP.wait(5000).then(ask);
-                }, function (error) {
-                    if (error && error.status === 410 && client !== rest) {
-                        client = rest;
-                        return ask();
-                    }
-                    // The server cannot tell, and the wait is over
-                    var gone = error && error.status >= 400 && error.status < 500 && error.status !== 409;
-                    if (gone && waited()) return payAgain();
-                    return CP.wait(5000).then(ask);
-                });
-            }
-            return ask();
         }
 
         // ---- back from a provider redirect (3DS, Alipay): confirm it on the checkout that created it
@@ -724,15 +788,19 @@
                 succeed({ gateway: resume.provider, accountId: resumeAccount, data: data }, resumeClient);
             }).catch(function (error) {
                 cleanUrl();
-                // The confirm got lost and the provider's webhook records the sale: ask about it, never a new form first
-                if (resumeDef.resume.webhook && CP.noAnswer(error)) {
+                var unclear = error && error.isGatewayError && error.code === "outcome_unknown";
+                // The confirm got lost, or this tab cannot tell (Adyen: it did not open the session) and the provider's
+                // webhook records the sale: the form with the notice about it, the page asks about that payment
+                var byWebhook = !!resumeDef.resume.webhook;
+                if ((CP.noAnswer(error) && (byWebhook || error.code !== "not_paid")) || (unclear && byWebhook)) {
                     preloader(site, false);
-                    keepSent({ rest: resume.rest, provider: resume.provider, reference: resume.reference, email: "", at: Date.now() });
-                    return waitForSent(sent);
+                    keepPending({ rest: resume.rest, provider: resume.provider, reference: byWebhook ? resume.reference : undefined, email: "", at: Date.now(), hold: true });
+                    say("");
+                    return mountAll();
                 }
-                // The gateway cannot tell whether the provider took the money (Adyen: this tab did not open the session):
-                // never a new payment first. The provider's webhook records it; the server is asked until it knows
-                if (error && error.isGatewayError && error.code === "outcome_unknown") {
+                // The same on a gateway without that webhook: never a new payment first, the server is asked until it knows
+                if (unclear) {
+                    keepPending({ rest: resume.rest, provider: resume.provider, email: "", at: Date.now(), hold: true });
                     say(messages.verify || CP.defaultMessages.verify, "success");
                     var until = Date.now() + (config.verifyMaxMs || 150000);
                     var ask = function () {
@@ -749,22 +817,31 @@
                 // Not decided yet: the form with that message, and the page goes on by itself once it is recorded
                 var undecided = CP.stillPending(error);
                 if (undecided) keepPending({ rest: resume.rest, provider: resume.provider, email: "", at: Date.now() });
-                // A decline the gateway reports itself (Adyen: refused after the bank's page): the customer may pay again
+                // A decline the gateway reports itself (Adyen: refused after the bank's page): the customer may pay again,
+                // on the next gateway when it is one that moves on and there is one
                 var notice = error && error.isGatewayError && error.stage === "payment" ? CP.declineNotice(error) : "";
+                var later = notice && CP.decide({ gateway: resume.provider, stage: "payment", code: error.code }) === "next_gateway" ? chainAfter(resume.provider) : [];
+                if (later.length) {
+                    config.chain = later;
+                    notice = "next_gateway";
+                }
                 say(undecided ? "" : notice ? messages[notice] || CP.defaultMessages[notice] : error && error.message);
                 mountAll();
             });
             return;
         }
         var unanswered = readSent();
+        if (unanswered) {
+            keepSent(null);
+            keepPending(Object.assign({ hold: true }, unanswered));
+        }
         if (resume && resume.status === "failed") {
             cleanUrl();
             say(labels.redirect_failed || "Payment failed");
-        } else if (pending && !unanswered) {
+        } else if (pending) {
             if (emailInput && !emailInput.value && pending.email) emailInput.value = pending.email; // saved on the customer once it is paid
             say("");
         }
-        if (unanswered) return waitForSent(unanswered);
         mountAll();
     }
 

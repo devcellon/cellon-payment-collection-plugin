@@ -13,8 +13,9 @@
  *     ends as paid. Not recorded and the outcome was unknown → the customer waits a grace period before
  *     paying again, so a late webhook or capture can land first.
  *   - A payment the browser sent to the provider itself and got no answer to (Adyen, connection lost after Pay) never
- *     reached this class: the browser names it when it asks /status. It is "unanswered": no other payment until the
- *     provider's webhook recorded it, or unanswered_wait() passed without a sale.
+ *     reached this class: the browser names it when it asks /status. It is "unanswered": no other payment on this
+ *     checkout until the provider's webhook recorded it, or unanswered_wait() passed without a sale. The page reloads
+ *     after grace() and may then pay on a new checkout, while it keeps asking about the first payment (checkout.js).
  *   - Once paid, every later step answers "already paid" with the same redirect (idempotent).
  *   - The API refuses the payment account (data.code INVALID_PAYMENT_ACCOUNT 422 / PAYMENT_ACCOUNT_INACTIVE 409)
  *     before it runs the gateway. At an intent (or a one-call payment, or a 3DS session) nothing was charged: the
@@ -793,8 +794,8 @@ final class Payment_Orchestrator {
 	}
 
 	/**
-	 * Seconds a payment without an answer from the provider blocks another one. If the provider took the money, its
-	 * webhook has recorded the sale by then; if it never got the payment, the customer may pay again.
+	 * Seconds a payment without an answer from the provider blocks another one on the same checkout. If the provider took
+	 * the money, its webhook has recorded the sale by then; if not, the payment counts as never made.
 	 */
 	public static function unanswered_wait(): int {
 		return max( self::grace(), (int) apply_filters( 'cellon_payment_collection_unanswered_wait_seconds', 10 * MINUTE_IN_SECONDS ) );

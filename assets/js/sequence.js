@@ -315,8 +315,9 @@
             this.opts.lastGatewayDecline === "retry") decision = "retry_same";
         // Nothing left to try: the box ends instead of mounting the same gateway again. Only a decline that would have
         // moved on ends it. A card error the customer fixes on the form (CVC, number, funds …) and a hard decline keep
-        // the form on the last provider as on any other: another card may still pay
-        var exhausted = this.opts.lastGatewayDecline === "fail" && failure.stage === "payment" && noneLeft;
+        // the form on the last provider as on any other: another card may still pay. So does a decline without a reason
+        // (Adyen's "Refused"): it may be such a card error
+        var exhausted = this.opts.lastGatewayDecline === "fail" && failure.stage === "payment" && noneLeft && !CP.noReason(failure);
         if (exhausted) decision = "stop";
 
         var attempt = {

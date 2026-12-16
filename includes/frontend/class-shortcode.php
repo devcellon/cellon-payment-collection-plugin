@@ -320,7 +320,9 @@ final class Shortcode {
 			],
 			'successUrl'   => $context->redirect_url( '' ),
 			'verifyMaxMs'  => self::verify_max_ms(),
-			// A payment the provider never answered (connection lost after Pay): how long the page asks before a new one
+			// A payment whose answer got lost (connection lost after Pay): the page says to wait, and another one starts
+			// only after holdMs; after unansweredMs when the provider is known to have the money
+			'holdMs'       => Payment_Orchestrator::grace() * 1000,
 			'unansweredMs' => ( Payment_Orchestrator::unanswered_wait() + 60 ) * 1000,
 			'quizResultId' => (string) $context->quiz_result_id, // analytics keys (first_sale_fronted_<id>), as the themes use it
 			'site'         => [
@@ -532,8 +534,9 @@ final class Shortcode {
 				'again'        => __( 'Your payment was not completed and you were not charged. Please press Pay again.', 'cellon-payment-collection' ),
 				'stop'         => __( 'Your payment was declined. Please contact your bank or use another card.', 'cellon-payment-collection' ),
 				'verify'       => __( 'We are checking the status of your payment. Please do not pay again.', 'cellon-payment-collection' ),
-				// The form is back while the bank still has not decided the last payment
-				'pending'      => __( 'Your last payment is not confirmed yet. If it is approved, this page will continue automatically. You can also try again now.', 'cellon-payment-collection' ),
+				// The form is back and the last payment was not confirmed: the notice, and the Pay button's text
+				'pending'      => __( 'We could not confirm your payment. Please try again.', 'cellon-payment-collection' ),
+				'try_again'    => __( 'Try again', 'cellon-payment-collection' ),
 				'unavailable'  => __( 'Payment is not available right now. Please try again in a few minutes.', 'cellon-payment-collection' ),
 				'failed'       => __( 'Your payment could not be completed. Please try again later or contact support.', 'cellon-payment-collection' ),
 				'processing'   => __( 'Processing your payment… Please wait.', 'cellon-payment-collection' ),

@@ -10,6 +10,7 @@
  *   loadScript(src, options)      loads a provider SDK once per URL from the provider's own domain
  *   decide(failure)               failover decision for a failed attempt
  *   declineNotice(failure)        the message key of a decline the customer may retry on the same form
+ *   noReason(failure)             a decline whose gateway never says why: with no gateway left its form stays
  *   GatewayError, ApiError, atStage, toFailure
  *
  * A gateway definition:
@@ -236,6 +237,27 @@
         });
     };
 
+    var CONFIRM_AGAIN_MS = [1000, 2000, 4000, 8000];
+
+    /**
+     * A confirm whose connection dropped is sent again by itself: the customer has paid in the provider's form, and the
+     * confirm only records that same payment (the server answers one it recorded already with the same "paid"). The first
+     * one may still be running there (409 payment_in_progress): asked again too. Any other answer is the answer.
+     */
+    function sendConfirm(send) {
+        var lost = null, tries = 0;
+        var go = function () {
+            return send().catch(function (error) {
+                var running = !!lost && error.status === 409 && error.code === "payment_in_progress";
+                if (error.code !== "network_error" && !running) throw error;
+                lost = lost || error;
+                if (tries >= CONFIRM_AGAIN_MS.length) throw lost;
+                return CP.wait(CONFIRM_AGAIN_MS[tries++]).then(go);
+            });
+        };
+        return go();
+    }
+
     /**
      * Endpoints of one checkout (…/checkouts/<token>). The server builds the API body from its own session;
      * the browser sends the gateway's fields, the account id and, with an intent, the typed address as
@@ -244,7 +266,8 @@
      */
     CP.restClient = function (base) {
         function provider(slug, step, body) {
-            return CP.post(base + "/providers/" + encodeURIComponent(slug) + "/" + step, body);
+            var send = function () { return CP.post(base + "/providers/" + encodeURIComponent(slug) + "/" + step, body); };
+            return step === "confirm" ? sendConfirm(send) : send();
         }
         return {
             base: base,
@@ -418,9 +441,14 @@
     var NEXT_GATEWAY_ONLY = {
         // Stripe decline_code / code
         stripe: set(["do_not_honor", "generic_decline", "transaction_not_allowed", "try_again_later", "processing_error"]),
-        // Adyen gives the page no reason for a refusal (an expired card and a do-not-honor are both "Refused"), so a
-        // refusal ("payment_declined") stays on the form; only its result "Error" (as Stripe's processing_error) moves on
-        adyen: set(["adyen_error"]),
+        // Adyen gives the page no reason for a refusal (an expired card and a do-not-honor are both "Refused"), so every
+        // refusal moves on, also one right after the bank's 3-D Secure page, until Nexus sends the reason (contract A7.7)
+        adyen: set(["adyen_error", "payment_declined", "refused_after_bank"]),
+    };
+
+    /** Declines that may as well be a wrong CVC as a do-not-honor: they never end the checkout on the last gateway. */
+    var NO_REASON = {
+        adyen: set(["payment_declined", "refused_after_bank"]),
     };
 
     /** Declines that move to the next gateway whichever gateway reports them: restricted card, call your bank. */
@@ -458,7 +486,13 @@
 
     /** The message of a "retry_same" decline: the bank did not confirm 3D Secure, or any other decline. */
     CP.declineNotice = function (failure) {
-        return String((failure && failure.code) || "").toLowerCase() === "payment_3ds_failed" ? "three_ds_failed" : "retry_same";
+        var code = String((failure && failure.code) || "").toLowerCase();
+        return code === "payment_3ds_failed" || code === "refused_after_bank" ? "three_ds_failed" : "retry_same";
+    };
+
+    CP.noReason = function (failure) {
+        var codes = Object.prototype.hasOwnProperty.call(NO_REASON, failure.gateway) ? NO_REASON[failure.gateway] : {};
+        return failure.stage === "payment" && !!codes[String(failure.code || "").toLowerCase()];
     };
 
     CP.defaultMessages = {
@@ -468,7 +502,8 @@
         again: "Your payment was not completed and you were not charged. Please press Pay again.",
         stop: "Your payment was declined. Please contact your bank or use another card.",
         verify: "We are checking the status of your payment. Please do not pay again.",
-        pending: "Your last payment is not confirmed yet. If it is approved, this page will continue automatically. You can also try again now.",
+        pending: "We could not confirm your payment. Please try again.",
+        try_again: "Try again",
     };
 
     CP.wait = function (ms) {
