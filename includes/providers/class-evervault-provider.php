@@ -18,6 +18,8 @@
  *   used, start again   504 = outcome unknown (PAYMENT_RESULT_UNKNOWN: never pay again before it is checked)
  * The API tries the account's processors in turn, so the call has no time limit by default (pay_timeout()).
  * Wallet bodies: "Google Pay through Evervault: funnel integration guide" v0.1 (BACKEND-CONTRACTS.md E2).
+ * card_brand (optional, with card only; also on the 3DS session): the brand Evervault read from the number (jcb, discover,
+ * visa …), so the API knows it before it charges. A hint from the browser. A wallet's token has it in wallet.card.brand.
  * customer_email (Abstract_Provider::customer_email(); with the 3DS session and the payment alike): the address typed
  * in the page's email field at Pay, for the card form and the wallets, else the email from a wallet's sheet; none when
  * it equals `email` (the funnel already has it). wallet has no email key.
@@ -96,6 +98,8 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 	protected function intent_fields(): array {
 		return [
 			'card'                => [ 'type' => 'evervault_card' ],
+			// The brand Evervault read from the card number: jcb, discover, visa, american-express …
+			'card_brand'          => [ 'type' => 'string', 'max' => 30, 'pattern' => '/^[a-z][a-z0-9_-]{1,29}$/' ],
 			// Google Pay's card branch: the card Google Pay gave (it gives no CVC)
 			'wallet_type'         => [ 'type' => 'enum', 'values' => [ 'google_pay' ] ],
 			'wallet'              => [ 'type' => 'evervault_wallet' ],

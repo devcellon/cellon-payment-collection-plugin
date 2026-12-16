@@ -74,6 +74,16 @@
     }
 
     /**
+     * The payment's fields with the card's brand as card_brand ("jcb", "discover", "american-express"…): what Evervault
+     * reads from the number, in lower case. A card of a local scheme only (mir, elo) has no brand but a local one. A
+     * brand Evervault does not know leaves the key out: the payment never depends on it.
+     */
+    function withBrand(fields, card) {
+        var brand = String((card && (card.brand || (card.localBrands || [])[0])) || "").toLowerCase();
+        return /^[a-z][a-z0-9_-]{1,29}$/.test(brand) ? assign({}, fields, { card_brand: brand }) : fields;
+    }
+
+    /**
      * The payer's email the sheet collected (Google Pay emailRequired, Apple Pay requestPayerDetails), wherever the
      * component puts it: Google Pay's PaymentData has email, Apple Pay's contacts have emailAddress. "" = none.
      */
@@ -98,8 +108,8 @@
      *     Wallet): { wallet: { type, token_number, expiry_month, expiry_year, cryptogram, eci?, token_service_provider,
      *     card: { brand (lower case), last_four } } }; authenticated in the wallet, no 3DS.
      *   - card branch (Google Pay gave the card itself, no cryptogram: desktop browsers, phones without the card in
-     *     Google Wallet): { card: { number, exp_month, exp_year }, wallet_type: "google_pay" }; no CVC, 3DS as the
-     *     card form. Never the card inside wallet (the API refuses it: 422).
+     *     Google Wallet): { card: { number, exp_month, exp_year }, wallet_type: "google_pay", card_brand? }; no CVC,
+     *     3DS as the card form. Never the card inside wallet (the API refuses it: 422).
      * The payer's email from the sheet goes as customer_email, an initiate field the API takes (wallet has no email
      * key); an address typed on the page wins (startBody, core.js).
      * Resolves { branch: "token" | "card", fields } or null (nothing the API can charge).
@@ -131,7 +141,7 @@
             fields = { wallet: wallet };
         } else if (type === "google_pay" && card.number) {
             branch = "card";
-            fields = { card: assign({ number: card.number }, expiryOf(card)), wallet_type: "google_pay" };
+            fields = withBrand({ card: assign({ number: card.number }, expiryOf(card)), wallet_type: "google_pay" }, card);
         } else {
             return null;
         }
@@ -293,7 +303,7 @@
                 events.processing();
                 takeTypedEmail();
                 // The Pay button stays disabled from the 3DS session until the payment's answer
-                return payCard({ card: card }).then(settle).then(release, release);
+                return payCard(withBrand({ card: card }, state.card)).then(settle).then(release, release);
             }
 
             /* ------------------------------------------------ Apple Pay / Google Pay */

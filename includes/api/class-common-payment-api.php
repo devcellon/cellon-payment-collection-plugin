@@ -28,6 +28,8 @@
 
 namespace Cellon\PaymentCollection\Api;
 
+use Cellon\PaymentCollection\Logger;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -125,6 +127,9 @@ class Common_Payment_Api implements Payment_Api {
 	/**
 	 * One shared first-sale route, with the gateway named in the body.
 	 *
+	 * card_brand (Evervault) is optional: an API that does not list the key yet refuses the body before it does anything
+	 * (422 "card_brand is not allowed"), so the same body goes once more without it and the customer can still pay.
+	 *
 	 * @param array<string,mixed> $body
 	 * @param int|null            $timeout See Http_Transport::post().
 	 */
@@ -134,7 +139,13 @@ class Common_Payment_Api implements Payment_Api {
 			return self::unavailable();
 		}
 		$body['payment_provider_slug'] = $provider;
-		return $this->http->post( $path, $body, $timeout );
+		$response                      = $this->http->post( $path, $body, $timeout );
+		if ( isset( $body['card_brand'] ) && $response->status === 422 && strpos( $response->message, 'card_brand' ) !== false ) {
+			Logger::log( 'card_brand.not_accepted', [ 'slug' => $provider, 'route' => $route ] );
+			unset( $body['card_brand'] );
+			$response = $this->http->post( $path, $body, $timeout );
+		}
+		return $response;
 	}
 
 	private function route( string $name ): string {
