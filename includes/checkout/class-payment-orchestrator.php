@@ -627,7 +627,11 @@ final class Payment_Orchestrator {
 				return $this->error( 403, 'email_not_collected', __( 'This checkout does not collect an email.', 'cellon-payment-collection' ) );
 			}
 			if ( ! $session->is_paid() ) {
-				return $this->error( 409, 'not_paid', __( 'The email is saved after the payment.', 'cellon-payment-collection' ) );
+				// Recorded without this checkout knowing: the page left before it asked (Unsaved_Email)
+				if ( $this->check_paid( $session ) !== true ) {
+					return $this->error( 409, 'not_paid', __( 'The email is saved after the payment.', 'cellon-payment-collection' ) );
+				}
+				$this->record_paid_from_status( $session );
 			}
 			if ( $session->email_saved !== '' && strcasecmp( $session->email_saved, $email ) === 0 ) {
 				return $this->ok( [ 'saved' => true ] );

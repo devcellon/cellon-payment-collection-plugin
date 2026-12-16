@@ -63,7 +63,7 @@ includes/
   site/class-site-profile.php        site-wide behaviour from the themes: email collection, labels, site events; languages from shortcode attributes
   site/class-email-texts.php         email field texts per language; resolves the page language
   site/class-message-texts.php       customer messages + "Or Pay with Card" per language
-  frontend/                          shortcode (theme markup), assets
+  frontend/                          shortcode (theme markup), assets, the typed email when the page left before saving it
   migration/class-legacy-guard.php   retires old admin-ajax / REST payment handlers, one switch per handler
 assets/js/core.js                    window.CellonPC: gateway registry, REST client, SDK loader, failover policy
 assets/js/sequence.js                CellonPC.Sequence: one provider at a time, in-place fallback

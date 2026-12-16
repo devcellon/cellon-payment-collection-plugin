@@ -16,6 +16,7 @@ use Cellon\PaymentCollection\Checkout\Payment_Orchestrator;
 use Cellon\PaymentCollection\Checkout\Session_Store;
 use Cellon\PaymentCollection\Frontend\Assets;
 use Cellon\PaymentCollection\Frontend\Shortcode;
+use Cellon\PaymentCollection\Frontend\Unsaved_Email;
 use Cellon\PaymentCollection\Http\Rest_Controller;
 use Cellon\PaymentCollection\Migration\Legacy_Guard;
 use Cellon\PaymentCollection\Providers\Provider_Registry;
@@ -63,6 +64,7 @@ final class Plugin {
 		// The routes stay registered while the switch is off: they only serve checkout tokens a rendered page
 		// created, so a checkout opened before the switch went off can still finish.
 		( new Rest_Controller( $this->orchestrator ) )->register();
+		( new Unsaved_Email( $this->orchestrator ) )->register();
 
 		// Guards retire the old handlers for the whole site, so only when no language uses the old code.
 		// On init: the switch is an ACF value, read after WordPress has loaded.

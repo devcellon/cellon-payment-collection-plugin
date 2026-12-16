@@ -54,6 +54,7 @@ $cellon_pc_files = [
 	'includes/http/class-rest-controller.php',
 	'includes/frontend/class-assets.php',
 	'includes/frontend/class-shortcode.php',
+	'includes/frontend/class-unsaved-email.php',
 	'includes/migration/class-legacy-guard.php',
 	'includes/class-plugin.php',
 ];

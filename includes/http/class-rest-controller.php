@@ -25,6 +25,7 @@ namespace Cellon\PaymentCollection\Http;
 
 use Cellon\PaymentCollection\Checkout\Payment_Orchestrator;
 use Cellon\PaymentCollection\Flow_Log;
+use Cellon\PaymentCollection\Frontend\Unsaved_Email;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -113,6 +114,9 @@ final class Rest_Controller {
 	public function email( \WP_REST_Request $request ): \WP_REST_Response {
 		$input  = $this->json( $request );
 		$result = $this->orchestrator->collect_email( (string) $request['token'], $input['email'] ?? '' );
+		if ( $result['status'] < 400 ) {
+			Unsaved_Email::forget();
+		}
 		Flow_Log::end( 'email', $result );
 		return $this->respond( $result );
 	}

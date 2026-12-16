@@ -99,11 +99,24 @@
         };
     }
 
+    /**
+     * The typed address, kept from Pay until it is saved. The page saves it once it knows the payment went through; when
+     * the customer leaves or reloads before that, the server saves it as it opens the next page (Unsaved_Email, which
+     * also removes this cookie).
+     */
+    function keepEmail(site, client, email) {
+        var token = (/\/checkouts\/([a-f0-9]{64})$/.exec((client && client.base) || "") || [])[1];
+        if (!site.collectEmail || !token || !EMAIL_RE.test(email || "")) return;
+        document.cookie = "cpc_unsaved_email=" + encodeURIComponent(token + "|" + email) + "; max-age=7200; path=/; samesite=lax" +
+            (window.location.protocol === "https:" ? "; secure" : "");
+    }
+
     /* Dummy-email checkouts, after the first sale: this plugin's POST …/checkouts/<token>/email saves the address
      * on the customer (PUT /customer/update-customer-email, as the Core plugin's submit_email did), with the
      * themes' cookie / Chargeblast before the call and the GTM / analytics events once it is saved. */
     function submitCollectedEmail(site, client, email) {
         if (!email || !EMAIL_RE.test(email) || !client) return Promise.resolve();
+        keepEmail(site, client, email);
         document.cookie = "user_email=" + encodeURIComponent(email) + "; expires=" + new Date(Date.now() + 2 * 60 * 60 * 1000).toUTCString() + "; path=/";
         if (site.events && site.events.chargeblast && typeof window.Chargeblast !== "undefined") {
             try { window.Chargeblast.identify(email); } catch (e) { /* ignore */ }
@@ -323,6 +336,7 @@
             email: typedEmail,
             beforePay: beforePay,
             paymentSent: function (provider, reference, email) {
+                keepEmail(site, rest, email);
                 keepSent({ rest: config.rest, provider: provider, reference: reference, email: email || "", at: Date.now() });
             },
             paymentAnswered: function () { keepSent(null); },
@@ -585,6 +599,7 @@
 
                 if (state.status === "processing" && previous.status !== "processing") {
                     analytics.submitted(slug);
+                    keepEmail(site, rest, typedEmail());
                     // The pay button shows the short processing label; the green notice line the full
                     // "Processing your payment… Please wait." (not for a gateway that shows its own state)
                     if (state.active && CP.capability(state.def, "processingNotice", options[slug], state.active) !== false && !(state.notice && state.notice.message)) {

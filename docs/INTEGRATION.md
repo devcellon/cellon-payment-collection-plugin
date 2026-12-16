@@ -339,9 +339,16 @@ When collecting:
      `$_SESSION['user_submitted_email']`, as that handler does. The plugin no longer calls `submit_email`.
   4. Once the API saved it: `dataLayer` gets `autoEvent / funnel / email_insert`, and `analytics.track('email_submitted')` fires.
   5. Then the redirect runs, waiting at most 2.5 s for steps 3–4. A failed update never blocks the redirect.
+- **The customer leaves or reloads before that** (the page never heard that the payment went through, and the Core plugin
+  sends a paid order to the next page): from Pay on the address is also kept in the cookie `cpc_unsaved_email`
+  (`<checkout token>|<email>`, 2 h). When the offers or customer details page opens, the server saves it first
+  (`includes/frontend/class-unsaved-email.php`), so the offers page already has the right address. The cookie is removed
+  once the address is saved; if the API does not answer, the next of these pages tries again. Only the API call is made
+  here: no `email_insert`, `email_submitted` or Chargeblast.
 
   The server takes the quiz result from the checkout session (not from the browser), accepts the call only on a
-  paid first-sale checkout that collects the email, and does not call the API twice for the same address.
+  paid first-sale checkout that collects the email (a checkout that does not know it is paid asks the API first), and
+  does not call the API twice for the same address.
   Hooks: `cellon_payment_collection_customer_email_body`, `cellon_payment_collection_customer_email_route`.
 
 ### Events
