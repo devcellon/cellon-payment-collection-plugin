@@ -62,23 +62,44 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 
 	const MERCHANT_ID = '/^merchant_[A-Za-z0-9_-]{1,64}$/';
 
-	/** Card form labels and placeholders per language (Email_Texts keys); other languages get English. */
+	/** Card form placeholders, the same in every language. */
+	const PLACEHOLDERS = [ 'number' => '1234 1234 1234 1234', 'expiry' => 'MM / YY', 'cvc' => 'CVC' ];
+
+	/**
+	 * Card form texts per language, every Email_Texts key: field => [ label, error when it is empty or wrong ]. Evervault
+	 * draws the form and shows its own English text for any it does not get.
+	 */
 	const TEXTS = [
-		'en' => [
-			'number' => [ 'Card number', '1234 1234 1234 1234' ],
-			'expiry' => [ 'Expiry', 'MM / YY' ],
-			'cvc'    => [ 'CVC', 'CVC' ],
-		],
-		'ja' => [
-			'number' => [ 'カード番号', '1234 1234 1234 1234' ],
-			'expiry' => [ '有効期限', 'MM / YY' ],
-			'cvc'    => [ 'セキュリティコード', 'CVC' ],
-		],
-		'ko' => [
-			'number' => [ '카드 번호', '1234 1234 1234 1234' ],
-			'expiry' => [ '유효기간', 'MM / YY' ],
-			'cvc'    => [ '보안 코드', 'CVC' ],
-		],
+		'en'    => [ 'number' => [ 'Card number', 'Your card number is invalid' ], 'expiry' => [ 'Expiry', 'Your expiration date is invalid' ], 'cvc' => [ 'CVC', 'Your CVC is invalid' ] ],
+		'no'    => [ 'number' => [ 'Kortnummer', 'Kortnummeret er ugyldig' ], 'expiry' => [ 'Utløpsdato', 'Utløpsdatoen er ugyldig' ], 'cvc' => [ 'Sikkerhetskode', 'Sikkerhetskoden er ugyldig' ] ],
+		'de'    => [ 'number' => [ 'Kartennummer', 'Die Kartennummer ist ungültig' ], 'expiry' => [ 'Ablaufdatum', 'Das Ablaufdatum ist ungültig' ], 'cvc' => [ 'Sicherheitscode', 'Der Sicherheitscode ist ungültig' ] ],
+		'fr'    => [ 'number' => [ 'Numéro de carte', 'Le numéro de carte est invalide' ], 'expiry' => [ 'Date d’expiration', 'La date d’expiration est invalide' ], 'cvc' => [ 'Code de sécurité', 'Le code de sécurité est invalide' ] ],
+		'es'    => [ 'number' => [ 'Número de tarjeta', 'El número de tarjeta no es válido' ], 'expiry' => [ 'Fecha de caducidad', 'La fecha de caducidad no es válida' ], 'cvc' => [ 'Código de seguridad', 'El código de seguridad no es válido' ] ],
+		'pt'    => [ 'number' => [ 'Número do cartão', 'O número do cartão é inválido' ], 'expiry' => [ 'Data de validade', 'A data de validade é inválida' ], 'cvc' => [ 'Código de segurança', 'O código de segurança é inválido' ] ],
+		'it'    => [ 'number' => [ 'Numero della carta', 'Il numero della carta non è valido' ], 'expiry' => [ 'Data di scadenza', 'La data di scadenza non è valida' ], 'cvc' => [ 'Codice di sicurezza', 'Il codice di sicurezza non è valido' ] ],
+		'pl'    => [ 'number' => [ 'Numer karty', 'Numer karty jest nieprawidłowy' ], 'expiry' => [ 'Data ważności', 'Data ważności jest nieprawidłowa' ], 'cvc' => [ 'Kod zabezpieczający', 'Kod zabezpieczający jest nieprawidłowy' ] ],
+		'nl'    => [ 'number' => [ 'Kaartnummer', 'Het kaartnummer is ongeldig' ], 'expiry' => [ 'Vervaldatum', 'De vervaldatum is ongeldig' ], 'cvc' => [ 'Beveiligingscode', 'De beveiligingscode is ongeldig' ] ],
+		'id'    => [ 'number' => [ 'Nomor kartu', 'Nomor kartu tidak valid' ], 'expiry' => [ 'Tanggal kedaluwarsa', 'Tanggal kedaluwarsa tidak valid' ], 'cvc' => [ 'Kode keamanan', 'Kode keamanan tidak valid' ] ],
+		'tr'    => [ 'number' => [ 'Kart numarası', 'Kart numarası geçersiz' ], 'expiry' => [ 'Son kullanma tarihi', 'Son kullanma tarihi geçersiz' ], 'cvc' => [ 'Güvenlik kodu', 'Güvenlik kodu geçersiz' ] ],
+		'ja'    => [ 'number' => [ 'カード番号', 'カード番号が正しくありません' ], 'expiry' => [ '有効期限', '有効期限が正しくありません' ], 'cvc' => [ 'セキュリティコード', 'セキュリティコードが正しくありません' ] ],
+		'vi'    => [ 'number' => [ 'Số thẻ', 'Số thẻ không hợp lệ' ], 'expiry' => [ 'Ngày hết hạn', 'Ngày hết hạn không hợp lệ' ], 'cvc' => [ 'Mã bảo mật', 'Mã bảo mật không hợp lệ' ] ],
+		'ko'    => [ 'number' => [ '카드 번호', '카드 번호가 올바르지 않습니다' ], 'expiry' => [ '유효기간', '유효기간이 올바르지 않습니다' ], 'cvc' => [ '보안 코드', '보안 코드가 올바르지 않습니다' ] ],
+		'sv'    => [ 'number' => [ 'Kortnummer', 'Kortnumret är ogiltigt' ], 'expiry' => [ 'Utgångsdatum', 'Utgångsdatumet är ogiltigt' ], 'cvc' => [ 'Säkerhetskod', 'Säkerhetskoden är ogiltig' ] ],
+		'da'    => [ 'number' => [ 'Kortnummer', 'Kortnummeret er ugyldigt' ], 'expiry' => [ 'Udløbsdato', 'Udløbsdatoen er ugyldig' ], 'cvc' => [ 'Sikkerhedskode', 'Sikkerhedskoden er ugyldig' ] ],
+		'fi'    => [ 'number' => [ 'Kortin numero', 'Kortin numero on virheellinen' ], 'expiry' => [ 'Voimassaolopäivä', 'Voimassaolopäivä on virheellinen' ], 'cvc' => [ 'Turvakoodi', 'Turvakoodi on virheellinen' ] ],
+		'ar'    => [ 'number' => [ 'رقم البطاقة', 'رقم البطاقة غير صالح' ], 'expiry' => [ 'تاريخ الانتهاء', 'تاريخ الانتهاء غير صالح' ], 'cvc' => [ 'رمز الأمان', 'رمز الأمان غير صالح' ] ],
+		'he'    => [ 'number' => [ 'מספר כרטיס', 'מספר הכרטיס אינו תקין' ], 'expiry' => [ 'תוקף', 'תאריך התוקף אינו תקין' ], 'cvc' => [ 'קוד אבטחה', 'קוד האבטחה אינו תקין' ] ],
+		'zh'    => [ 'number' => [ '卡号', '卡号不正确' ], 'expiry' => [ '有效期', '有效期不正确' ], 'cvc' => [ '安全码', '安全码不正确' ] ],
+		'zh-TW' => [ 'number' => [ '卡號', '卡號不正確' ], 'expiry' => [ '到期日', '到期日不正確' ], 'cvc' => [ '安全碼', '安全碼不正確' ] ],
+		'ru'    => [ 'number' => [ 'Номер карты', 'Неверный номер карты' ], 'expiry' => [ 'Срок действия', 'Неверный срок действия' ], 'cvc' => [ 'Код безопасности', 'Неверный код безопасности' ] ],
+		'uk'    => [ 'number' => [ 'Номер картки', 'Неправильний номер картки' ], 'expiry' => [ 'Термін дії', 'Неправильний термін дії' ], 'cvc' => [ 'Код безпеки', 'Неправильний код безпеки' ] ],
+		'cs'    => [ 'number' => [ 'Číslo karty', 'Číslo karty je neplatné' ], 'expiry' => [ 'Datum platnosti', 'Datum platnosti je neplatné' ], 'cvc' => [ 'Bezpečnostní kód', 'Bezpečnostní kód je neplatný' ] ],
+		'el'    => [ 'number' => [ 'Αριθμός κάρτας', 'Ο αριθμός κάρτας δεν είναι έγκυρος' ], 'expiry' => [ 'Ημερομηνία λήξης', 'Η ημερομηνία λήξης δεν είναι έγκυρη' ], 'cvc' => [ 'Κωδικός ασφαλείας', 'Ο κωδικός ασφαλείας δεν είναι έγκυρος' ] ],
+		'hu'    => [ 'number' => [ 'Kártyaszám', 'A kártyaszám érvénytelen' ], 'expiry' => [ 'Lejárati dátum', 'A lejárati dátum érvénytelen' ], 'cvc' => [ 'Biztonsági kód', 'A biztonsági kód érvénytelen' ] ],
+		'ro'    => [ 'number' => [ 'Numărul cardului', 'Numărul cardului nu este valid' ], 'expiry' => [ 'Data expirării', 'Data expirării nu este validă' ], 'cvc' => [ 'Cod de securitate', 'Codul de securitate nu este valid' ] ],
+		'hi'    => [ 'number' => [ 'कार्ड नंबर', 'कार्ड नंबर मान्य नहीं है' ], 'expiry' => [ 'समाप्ति तिथि', 'समाप्ति तिथि मान्य नहीं है' ], 'cvc' => [ 'सुरक्षा कोड', 'सुरक्षा कोड मान्य नहीं है' ] ],
+		'th'    => [ 'number' => [ 'หมายเลขบัตร', 'หมายเลขบัตรไม่ถูกต้อง' ], 'expiry' => [ 'วันหมดอายุ', 'วันหมดอายุไม่ถูกต้อง' ], 'cvc' => [ 'รหัสความปลอดภัย', 'รหัสความปลอดภัยไม่ถูกต้อง' ] ],
+		'ms'    => [ 'number' => [ 'Nombor kad', 'Nombor kad tidak sah' ], 'expiry' => [ 'Tarikh luput', 'Tarikh luput tidak sah' ], 'cvc' => [ 'Kod keselamatan', 'Kod keselamatan tidak sah' ] ],
 	];
 
 	public function slug(): string {
@@ -201,8 +222,12 @@ class Evervault_Provider extends Abstract_Provider implements One_Call_Provider,
 		$texts    = self::TEXTS[ $language ] ?? self::TEXTS['en'];
 
 		$translations = [];
-		foreach ( [ 'number', 'expiry', 'cvc' ] as $field ) {
-			$translations[ $field ] = [ 'label' => $texts[ $field ][0], 'placeholder' => $texts[ $field ][1] ];
+		foreach ( self::PLACEHOLDERS as $field => $placeholder ) {
+			$translations[ $field ] = [
+				'label'       => $texts[ $field ][0],
+				'placeholder' => $placeholder,
+				'errors'      => [ 'invalid' => $texts[ $field ][1] ],
+			];
 		}
 		$options = [
 			'theme'        => 'clean',
