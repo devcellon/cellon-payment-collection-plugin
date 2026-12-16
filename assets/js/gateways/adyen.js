@@ -279,8 +279,18 @@
                             keep.email = payEmail;
                             save(session.id, keep);
                         }
-                        sent();
-                        actions.resolve(payEmail && settings.shopperEmail !== false ? assign({}, data, { shopperEmail: payEmail }) : data);
+                        var send = function () {
+                            sent();
+                            actions.resolve(payEmail && settings.shopperEmail !== false ? assign({}, data, { shopperEmail: payEmail }) : data);
+                        };
+                        // An earlier payment the bank had not decided: once more, is it recorded by now?
+                        var asked = page.beforePay ? page.beforePay() : null;
+                        if (!asked) return send();
+                        asked.then(function (pay) {
+                            if (pay && live) return send();
+                            paying = false;
+                            actions.reject();
+                        });
                     },
 
                     /** To the bank's own page (a 3-D Secure redirect): nothing is taken before the customer passed it. */

@@ -532,6 +532,8 @@ final class Shortcode {
 				'again'        => __( 'Your payment was not completed and you were not charged. Please press Pay again.', 'cellon-payment-collection' ),
 				'stop'         => __( 'Your payment was declined. Please contact your bank or use another card.', 'cellon-payment-collection' ),
 				'verify'       => __( 'We are checking the status of your payment. Please do not pay again.', 'cellon-payment-collection' ),
+				// The form is back while the bank still has not decided the last payment
+				'pending'      => __( 'Your last payment is not confirmed yet. If it is approved, this page will continue automatically. You can also try again now.', 'cellon-payment-collection' ),
 				'unavailable'  => __( 'Payment is not available right now. Please try again in a few minutes.', 'cellon-payment-collection' ),
 				'failed'       => __( 'Your payment could not be completed. Please try again later or contact support.', 'cellon-payment-collection' ),
 				'processing'   => __( 'Processing your payment… Please wait.', 'cellon-payment-collection' ),

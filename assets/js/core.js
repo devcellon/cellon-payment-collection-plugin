@@ -52,7 +52,10 @@
  *             the page asks for none), for a form that can submit without the page's Pay button;
  *             { paymentSent(provider, reference, email), paymentAnswered() } for a gateway whose SDK sends the payment to
  *             the provider itself: from paymentSent on the money may be taken, so without an answer the page (also after
- *             a reload) asks the server about it and shows no form to pay again
+ *             a reload) asks the server about it and shows no form to pay again;
+ *             beforePay() for such a gateway, right before it sends a payment: null = pay, or a promise (true = pay, false =
+ *             an earlier undecided payment is recorded by now: send nothing, the page moves on). Payments that start
+ *             with api.intent / pay / threeDsSession / chargeToken after the form showed ask by themselves
  */
 (function (window, document) {
     "use strict";
@@ -152,6 +155,16 @@
      */
     CP.noAnswer = function (error) {
         return !!(error && error.isApiError && (!error.status || error.status >= 500 || error.status === 410));
+    };
+
+    /**
+     * The customer paid and nobody has decided it yet: the API's confirm says so (409, e.g. PAYMENT_PENDING) or the
+     * provider does (code "processing"). Not refused: the bank may still approve it. Takes the error or its failure.
+     */
+    CP.stillPending = function (error) {
+        if (error && error.code === "processing") return true;
+        var answer = error && error.isApiError ? error : error && error.raw;
+        return !!(answer && answer.isApiError && answer.status === 409 && !CP.accountRefused(answer));
     };
 
     CP.toFailure = function (slug, error, fallbackStage) {
@@ -455,6 +468,7 @@
         again: "Your payment was not completed and you were not charged. Please press Pay again.",
         stop: "Your payment was declined. Please contact your bank or use another card.",
         verify: "We are checking the status of your payment. Please do not pay again.",
+        pending: "Your last payment is not confirmed yet. If it is approved, this page will continue automatically. You can also try again now.",
     };
 
     CP.wait = function (ms) {
