@@ -441,7 +441,8 @@ final class Payment_Orchestrator {
 			return $this->error( 409, 'payment_in_progress', __( 'A payment is being processed. Please wait.', 'cellon-payment-collection' ) );
 		}
 		try {
-			$session = $this->store->load( $token );
+			// A confirm: the customer has paid in the provider's form. A token charge takes the money only now
+			$session = $this->store->load( $token, $operation !== 'confirm' );
 			if ( ! $session ) {
 				return $this->expired();
 			}
@@ -534,7 +535,7 @@ final class Payment_Orchestrator {
 	 * @return array{status:int, body:array<string,mixed>}
 	 */
 	public function status( string $token, array $input = [] ): array {
-		$session = $this->store->load( $token );
+		$session = $this->store->load( $token, false );
 		if ( ! $session ) {
 			return $this->expired();
 		}
@@ -545,7 +546,7 @@ final class Payment_Orchestrator {
 			return $this->ok( [ 'paid' => null ] );
 		}
 		try {
-			$session = $this->store->load( $token );
+			$session = $this->store->load( $token, false );
 			if ( ! $session ) {
 				return $this->expired();
 			}
@@ -614,7 +615,7 @@ final class Payment_Orchestrator {
 			return $this->error( 409, 'payment_in_progress', __( 'A payment is being processed. Please wait.', 'cellon-payment-collection' ) );
 		}
 		try {
-			$session = $this->store->load( $token );
+			$session = $this->store->load( $token, false );
 			if ( ! $session ) {
 				return $this->expired();
 			}

@@ -304,7 +304,7 @@
                         // Confirmed even when this form was replaced meanwhile: the sale must be recorded
                         api.confirm(body, accountId).then(finished, function (error) {
                             // The server answered: it knows this payment. The confirm got lost (no connection, a
-                            // server error): still open
+                            // server error, a checkout the server no longer has): still open
                             if (!CP.noAnswer(error)) answered();
                             events.failed(CP.toFailure(SLUG, CP.atStage("confirm", error), "confirm"));
                         });

@@ -286,6 +286,11 @@
                 if (data && data.paid === true) return true;
                 if (data && data.paid === false) return false;
                 return null;
+            }, function (error) {
+                // The server no longer has this checkout: asking on tells nothing. The page reloads now (the Core plugin
+                // sends a recorded sale on to the next page) and the new checkout asks about the payment
+                if (sent && error && error.status === 410) verifyEnded(null);
+                throw error;
             });
         }
 
@@ -531,7 +536,9 @@
         /**
          * An earlier page view sent a payment to the provider and never got its answer: no form, the same "do not pay
          * again", and the checkout that opened it is asked until the sale is recorded (the next page) or the server says
-         * it was not paid (then the form shows).
+         * it was not paid (then the form shows). When the server no longer has that checkout, this page's own one is asked:
+         * it finds the recorded sale of the same quiz result too, but knows nothing of the payment, so its "not paid"
+         * counts only once the wait is over.
          */
         function waitForSent(payment) {
             var client = CP.restClient(payment.rest);
@@ -548,15 +555,20 @@
                 say(messages.next_gateway || CP.defaultMessages.next_gateway);
                 mountAll();
             }
+            function waited() { return Date.now() - payment.at > (config.unansweredMs || 660000); }
             function ask() {
                 return client.status(askAbout(payment)).then(function (data) {
                     if (data && data.paid === true) return succeed({ gateway: payment.provider, accountId: null, data: data }, client);
-                    if (data && data.paid === false) return payAgain();
+                    if (data && data.paid === false && (client !== rest || waited())) return payAgain();
                     return CP.wait(5000).then(ask);
                 }, function (error) {
-                    // The server no longer knows that checkout, and the wait is over
+                    if (error && error.status === 410 && client !== rest) {
+                        client = rest;
+                        return ask();
+                    }
+                    // The server cannot tell, and the wait is over
                     var gone = error && error.status >= 400 && error.status < 500 && error.status !== 409;
-                    if (gone && Date.now() - payment.at > (config.unansweredMs || 660000)) return payAgain();
+                    if (gone && waited()) return payAgain();
                     return CP.wait(5000).then(ask);
                 });
             }

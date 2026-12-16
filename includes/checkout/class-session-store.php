@@ -38,7 +38,13 @@ final class Session_Store {
 		return $session;
 	}
 
-	public function load( string $token ): ?Checkout_Session {
+	/**
+	 * @param bool $same_visitor Only for the PHP session that rendered the checkout (new payments, the cross sale).
+	 *                           false: the token alone, for the steps that finish a payment this checkout already opened.
+	 *                           A browser can get another PHP session between opening the page and paying (its cookie was
+	 *                           replaced or cleared); the sale must still be recorded and found.
+	 */
+	public function load( string $token, bool $same_visitor = true ): ?Checkout_Session {
 		if ( ! preg_match( '/^[a-f0-9]{64}$/', $token ) ) {
 			return null;
 		}
@@ -50,7 +56,7 @@ final class Session_Store {
 
 		// Bound to the PHP session that rendered it, when one was active on both requests.
 		$current = self::binding();
-		if ( $session->binding !== '' && $current !== '' && ! hash_equals( $session->binding, $current ) ) {
+		if ( $same_visitor && $session->binding !== '' && $current !== '' && ! hash_equals( $session->binding, $current ) ) {
 			return null;
 		}
 		Config::use_x_host( $session->x_host );

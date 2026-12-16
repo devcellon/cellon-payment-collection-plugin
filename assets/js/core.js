@@ -146,9 +146,12 @@
         return code === "PAYMENT_ACCOUNT_INACTIVE" || code === "INVALID_PAYMENT_ACCOUNT";
     };
 
-    /** A request of ours that got no usable answer: no connection, or a server error. What it was about stays open. */
+    /**
+     * A request of ours that got no usable answer: no connection, a server error, or a server that no longer has the
+     * checkout (410). What it was about stays open.
+     */
     CP.noAnswer = function (error) {
-        return !!(error && error.isApiError && (!error.status || error.status >= 500));
+        return !!(error && error.isApiError && (!error.status || error.status >= 500 || error.status === 410));
     };
 
     CP.toFailure = function (slug, error, fallbackStage) {
