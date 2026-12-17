@@ -435,6 +435,13 @@
                 if (chain && EMAIL_RE.test(trimmed)) chain.checkout.setOptions({ checkout: checkoutInput(trimmed) });
                 if (changed) liveCheck(reportedEmail);
             },
+            // The address a provider's own form was paid with (Solidgate): it replaces one typed on an earlier gateway,
+            // also when the customer leaves before the sale is confirmed
+            collectedEmail: function (address) {
+                if (!EMAIL_RE.test(address || "")) return;
+                if (emailInput) emailInput.value = address;
+                keepEmail(site, rest, address);
+            },
         };
 
         function checkoutInput(customerEmail) {

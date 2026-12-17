@@ -52,6 +52,7 @@
  *   events    { ready, processing, succeeded(result), failed(failure), cancelled, accountChanged(gateway) }
  *   page      { email(), reportEmail(address), emailOk() }  emailOk: the page's email check with its message (true when
  *             the page asks for none), for a form that can submit without the page's Pay button;
+ *             collectedEmail(address): the address the provider's own form was paid with (email: "provider");
  *             { paymentSent(provider, reference, email), paymentAnswered() } for a gateway whose SDK sends the payment to
  *             the provider itself: from paymentSent on the money may be taken, so without an answer the page (also after
  *             a reload) asks the server about it and shows no form to pay again;

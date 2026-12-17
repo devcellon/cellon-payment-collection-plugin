@@ -84,7 +84,7 @@ CellonPC.registerGateway({
     mount: function (ctx) { /* → Promise<{ submit?, destroy }> */ },
     ownButton: true,              // the provider has its own pay button (else the page's Pay button)
     email: "provider",            // who collects the email: "page" | "element" | "provider"
-    emailAtIntent: true,          // the intent keeps its email: remount when the page's email changes
+    emailAtIntent: false,         // true: the intent keeps its email, remount when the page's email changes
     remountOnRetry: true,         // a declined intent cannot be paid again
     intentOnClick: false,         // PayPal: its button makes the order on click; a refused order keeps the button
     processingNotice: false,      // the provider shows its own processing state

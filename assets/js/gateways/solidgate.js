@@ -65,6 +65,10 @@
         var gateway = ctx.gateway, host = ctx.host, api = ctx.api, events = ctx.events;
         var options = ctx.options || {};
 
+        // Solidgate hides its email field when the order has an email. An address typed on an earlier gateway stays
+        // out of it, so the field always shows and the customer can still correct the address
+        if (ctx.checkout) delete ctx.checkout.customerEmail;
+
         return api.intent({}).catch(function (error) { throw CP.atStage("intent", error); }).then(function (intent) {
             if (!intent || !intent.merchantId || !intent.signature || !intent.paymentIntent) {
                 throw CP.GatewayError("intent", "missing_merchant_data", "The API returned no Solidgate merchant data");
@@ -136,6 +140,8 @@
                     events.processing();
                 });
                 form.on("success", function (event) {
+                    var order = (event && event.data && event.data.order) || {};
+                    if (ctx.page.collectedEmail) ctx.page.collectedEmail(order.customer_email);
                     api.confirm({ payment_obj: event.data }, accountId).then(function (data) {
                         events.succeeded({ gateway: "solidgate", accountId: accountId, data: data });
                     }, function (error) {
@@ -174,8 +180,8 @@
         ownButton: true,
         // Solidgate's form has its own email field; the server reads it from the success event at confirm
         email: "provider",
-        // The order keeps the customer_email it was created with
-        emailAtIntent: true,
+        // The order never carries the page's email (mount), so a new one needs no new order
+        emailAtIntent: false,
         // A declined order cannot be paid again: a retry needs a new order
         remountOnRetry: true,
         // The form shows its own processing state

@@ -328,7 +328,7 @@ Other texts come from the page's ACF fields:
 When collecting:
 
 - **Stripe and BridgerPay BLOX:** an email field shows above the card form. It is validated before paying, with the message in the page's language, and sent to Stripe as the billing email.
-- **Solidgate:** its own form shows the email field, as today. The plugin reads the address from Solidgate's success event on the server.
+- **Solidgate:** its own form always shows its email field, also when the customer typed an address on an earlier gateway. Solidgate hides the field when the order has an email, so the typed address is not sent with the Solidgate intent. The plugin reads the address from Solidgate's success event on the server.
 - **After the API records the sale:**
   1. The `user_email` cookie is set (2 h).
   2. `Chargeblast.identify(email)` runs.
