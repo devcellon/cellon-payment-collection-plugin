@@ -18,6 +18,9 @@
  *              409 PAYMENT_PENDING (Adyen has not finished: its webhook records it) or AMOUNT_MISMATCH,
  *              404 PAYMENT_NOT_SUCCESSFUL / PAYMENT_NOT_FOUND / INVALID_QUIZ_RESULT: the checkout asks /status, never
  *              pays again first (Payment_Orchestrator::settle(), core.js decide: a confirm error is "verify")
+ *   refused  The same confirm after Adyen refused the payment (the browser adds refused: true, not sent on): data.code
+ *            says why, PAYMENT_CARD_DATA_INVALID / PAYMENT_DECLINED_FUNDS / PAYMENT_3DS_FAILED / PAYMENT_DECLINED /
+ *            PAYMENT_HARD_DECLINED / PAYMENT_BLOCKED, or PAYMENT_NOT_SUCCESSFUL: the next provider (adyen.js, contract A5)
  *
  * The email (dummy-email checkouts): for a card, the address typed in the page's email field; for Apple Pay / Google
  * Pay, the address of the wallet's sheet. It goes with the intent when the page has it then, to Adyen as shopperEmail

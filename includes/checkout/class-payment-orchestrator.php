@@ -434,6 +434,10 @@ final class Payment_Orchestrator {
 	/**
 	 * Confirm / token charge: the steps where money moves.
 	 *
+	 * A confirm with refused: true (Adyen) is only a question: the provider told the browser it refused the payment, and
+	 * the API reads why (data.code). Nothing was charged, so whatever the API answers, also nothing at all, this payment
+	 * never holds up the next one. A sale the API finds paid after all is recorded like any other.
+	 *
 	 * @param array<string,mixed> $input
 	 * @return array{status:int, body:array<string,mixed>}
 	 */
@@ -481,10 +485,11 @@ final class Payment_Orchestrator {
 				return $this->wp_error( $body );
 			}
 
-			$session->set_status( $index, 'confirming' );
+			$refused = $operation === 'confirm' && $reference !== null && ( $input['refused'] ?? null ) === true;
+			$session->set_status( $index, $refused ? 'failed' : 'confirming' );
 			$this->store->save( $session );
 
-			$response = $operation === 'confirm' ? $this->api->confirm( $slug, $body ) : $this->api->charge_token( $slug, $body );
+			$response = $operation === 'confirm' ? $this->api->confirm( $slug, $body, $refused ? self::refusal_timeout() : null ) : $this->api->charge_token( $slug, $body );
 
 			if ( $response->is_success() ) {
 				$data = $response->data_array();
@@ -504,7 +509,9 @@ final class Payment_Orchestrator {
 				return $this->paid_response( $session, $data );
 			}
 
-			if ( $response->is_outcome_unknown() ) {
+			if ( $refused ) {
+				$status = 'failed';
+			} elseif ( $response->is_outcome_unknown() ) {
 				$status = 'unknown';
 			} elseif ( self::account_refused( $response ) ) {
 				// The API refused the account before it read the payment. At a confirm the provider may already have
@@ -791,6 +798,11 @@ final class Payment_Orchestrator {
 	/** Seconds after an unclear outcome before the status check may answer "not paid" (the checkout page reloads then). */
 	public static function grace(): int {
 		return max( 0, (int) apply_filters( 'cellon_payment_collection_unknown_grace_seconds', 90 ) );
+	}
+
+	/** Seconds the API gets to say why the provider refused a payment: the customer waits for it (core.js waits 7 s). */
+	private static function refusal_timeout(): int {
+		return max( 1, (int) apply_filters( 'cellon_payment_collection_refusal_timeout_seconds', 5 ) );
 	}
 
 	/**

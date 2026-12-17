@@ -40,9 +40,10 @@ interface Payment_Api {
 	/**
 	 * First-sale confirm. The API verifies the payment with the provider (or captures it) and records the sale.
 	 *
-	 * @param array<string,mixed> $body Canonical body built by the provider handler.
+	 * @param array<string,mixed> $body    Canonical body built by the provider handler.
+	 * @param int|null            $timeout Seconds to wait for the answer; null = the configured API timeout.
 	 */
-	public function confirm( string $provider, array $body ): Api_Response;
+	public function confirm( string $provider, array $body, ?int $timeout = null ): Api_Response;
 
 	/**
 	 * Server-to-server charge of a card token (BridgerPay BLOX).

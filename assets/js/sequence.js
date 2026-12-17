@@ -29,6 +29,7 @@
 
     var CP = window.CellonPC;
     var BUSY = ["processing", "verify", "succeeded"];
+    var INTENT_STEP_MS = 12000; // a loadStepMs gateway's intent: above the server's own 10 s to reach the API
 
     function assign(target) {
         for (var i = 1; i < arguments.length; i++) {
@@ -51,6 +52,8 @@
      *   lastGatewayDecline  retry (default) | fail
      *   switchDelayMs       pause with the notice before the next provider mounts (default 0)
      *   readyTimeoutMs      a provider not ready by then failed to load (default 20000)
+     *                       A gateway with `loadStepMs` (Adyen) is left sooner: no step of its loading (script, session,
+     *                       form) may take longer than that, so one that hangs goes soon and a slow one keeps its time
      *   emailRemountDelayMs (default 400)
      *   verifyPayment(attempt) → Promise<true | false | null>
      *   verifyPollMs        pause between two status checks after an unclear outcome (default 5000)
@@ -219,12 +222,32 @@
         this.container.appendChild(host);
         this.host = host;
 
-        this.readyTimer = setTimeout(function () {
-            self.fail(id, { gateway: gateway.slug, stage: "load", code: "ready_timeout", message: gateway.slug + " was not ready in time" });
-        }, this.opts.readyTimeoutMs || 20000);
-
         var live = function () { return id === self.mountId; };
+        var stepMs = CP.capability(def, "loadStepMs", this.optionsFor(gateway), gateway) || Infinity;
+        var giveUpAt = Date.now() + (this.opts.readyTimeoutMs || 20000);
+        /** The next step of the loading starts now; without loadStepMs only the whole time counts. */
+        var step = function (ms) {
+            if (!live() || self.state.status !== "loading") return;
+            clearTimeout(self.readyTimer);
+            self.readyTimer = setTimeout(function () {
+                self.fail(id, { gateway: gateway.slug, stage: "load", code: "ready_timeout", message: gateway.slug + " was not ready in time" });
+            }, Math.max(0, Math.min(ms, giveUpAt - Date.now())));
+        };
+        step(stepMs);
+
+        var api = this.opts.rest.forGateway(gateway, checkout);
+        var sendIntent = api.intent;
+        api.intent = function (fields, accountId) {
+            step(Math.max(stepMs, INTENT_STEP_MS));
+            return sendIntent(fields, accountId).then(function (intent) {
+                step(stepMs);
+                return intent;
+            });
+        };
+
         var events = {
+            /** A step of the loading is done (the SDK's script, its start), the form is not there yet. */
+            progress: function () { step(stepMs); },
             ready: function () {
                 if (!live()) return;
                 clearTimeout(self.readyTimer);
@@ -258,7 +281,7 @@
             host: host,
             options: this.optionsFor(gateway),
             checkout: checkout,
-            api: this.opts.rest.forGateway(gateway, checkout),
+            api: api,
             events: events,
             page: this.opts.page || { email: function () { return ""; }, reportEmail: function () {}, emailOk: function () { return true; } },
         };
@@ -368,7 +391,7 @@
         }
         if (decision === "stop") {
             this.set({ attempts: attempts, canSwitch: false });
-            return this.stay(id, notice("stop"));
+            return this.stay(id, notice(CP.declineNotice(failure, "stop")));
         }
         if (decision === "retry_same") {
             this.set({ attempts: attempts });

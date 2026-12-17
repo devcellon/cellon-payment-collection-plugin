@@ -9,8 +9,9 @@
  *   restClient(base)              POST to this plugin's REST endpoints ({ meta, data } envelope)
  *   loadScript(src, options)      loads a provider SDK once per URL from the provider's own domain
  *   decide(failure)               failover decision for a failed attempt
- *   declineNotice(failure)        the message key of a decline the customer may retry on the same form
- *   noReason(failure)             a decline whose gateway never says why: with no gateway left its form stays
+ *   declineNotice(failure, …)     the message key of a decline after which the form stays
+ *   noReason(failure)             a decline nobody gave a reason for: with no gateway left its form stays
+ *   refusalReason(api, …)         why the provider refused a payment, when only the API can tell (Adyen)
  *   GatewayError, ApiError, atStage, toFailure
  *
  * A gateway definition:
@@ -30,7 +31,7 @@
  *     processingNotice: true,         // the page shows its green "Processing your payment…" notice on Pay
  *     walletClass: "",                // class on the page's wallet container while this gateway is active
  *     analytics: { referenceKey: "" },// dataLayer first_sale_fronted gets { [referenceKey]: reference }
- *     resume: null,                   // back from a provider redirect: { params: [query keys], body: fn(reference, options) }
+ *     resume: null,                   // back from a provider redirect: { params: [query keys], body: fn(reference, options, api) }
  *                                     // body returns the confirm's fields, or a promise of them; a GatewayError
  *                                     // "outcome_unknown" makes the page wait for the server (never a new payment);
  *                                     // webhook: true does so too when the confirm itself got no answer
@@ -300,6 +301,12 @@
                     /** 3D Secure before such a payment, with the same body: nothing is charged */
                     threeDsSession: function (fields) { return provider(gateway.slug, "3ds-session", startBody(fields)); },
                     confirm: function (fields, accountId) { return provider(gateway.slug, "confirm", withAccount(fields, accountId)); },
+                    /** A payment the provider refused: the same confirm, for the reason in its answer. Sent once */
+                    refused: function (fields, accountId) {
+                        var body = withAccount(fields, accountId);
+                        body.refused = true;
+                        return CP.post(base + "/providers/" + encodeURIComponent(gateway.slug) + "/confirm", body);
+                    },
                     chargeToken: function (fields, accountId) {
                         // The BLOX charge takes the intent's body (the session and its card token are bound
                         // to the customer_email the session was opened with)
@@ -441,14 +448,22 @@
     var NEXT_GATEWAY_ONLY = {
         // Stripe decline_code / code
         stripe: set(["do_not_honor", "generic_decline", "transaction_not_allowed", "try_again_later", "processing_error"]),
-        // Adyen gives the page no reason for a refusal (an expired card and a do-not-honor are both "Refused"), so every
-        // refusal moves on, also one right after the bank's 3-D Secure page, until Nexus sends the reason (contract A7.7)
-        adyen: set(["adyen_error", "payment_declined", "refused_after_bank"]),
+        // Adyen tells the page only "Refused"; the API is asked why (adyen.js, contract A5). "refused": it gave no reason
+        // (PAYMENT_NOT_SUCCESSFUL, or no answer), also right after the bank's 3-D Secure page. A reason stays on the form
+        adyen: set(["adyen_error", "refused", "refused_after_bank"]),
     };
 
     /** Declines that may as well be a wrong CVC as a do-not-honor: they never end the checkout on the last gateway. */
     var NO_REASON = {
-        adyen: set(["payment_declined", "refused_after_bank"]),
+        adyen: set(["refused", "refused_after_bank"]),
+    };
+
+    /** Declines with a message of their own, per gateway: what the customer should do is known. */
+    var NOTICES = {
+        adyen: {
+            payment_card_data_invalid: "card_data",
+            payment_declined_funds: "other_card", payment_hard_declined: "other_card", payment_blocked: "other_card",
+        },
     };
 
     /** Declines that move to the next gateway whichever gateway reports them: restricted card, call your bank. */
@@ -484,9 +499,12 @@
         return "next_gateway";
     };
 
-    /** The message of a "retry_same" decline: the bank did not confirm 3D Secure, or any other decline. */
-    CP.declineNotice = function (failure) {
+    /** The message of a decline after which the form stays: its own, the bank did not confirm 3D Secure, or the decision's. */
+    CP.declineNotice = function (failure, decision) {
         var code = String((failure && failure.code) || "").toLowerCase();
+        var own = failure && Object.prototype.hasOwnProperty.call(NOTICES, failure.gateway) ? NOTICES[failure.gateway][code] : "";
+        if (own) return own;
+        if (decision === "stop") return "stop";
         return code === "payment_3ds_failed" || code === "refused_after_bank" ? "three_ds_failed" : "retry_same";
     };
 
@@ -495,15 +513,34 @@
         return failure.stage === "payment" && !!codes[String(failure.code || "").toLowerCase()];
     };
 
+    var REFUSAL_WAIT_MS = 7000; // the server waits 5 s for the API (Payment_Orchestrator::refusal_timeout)
+
+    /**
+     * The provider refused the payment and the page knows no more: the API reads the result from the provider and says
+     * why. → { code } (data.code), { paid: data } when the sale is recorded after all, or {} without an answer in time:
+     * the customer never waits long for a reason.
+     */
+    CP.refusalReason = function (api, fields, accountId) {
+        return Promise.race([
+            api.refused(fields, accountId).then(function (data) {
+                return data && data.paid === true ? { paid: data } : {};
+            }, function (error) {
+                return { code: String((error && error.code) || "") };
+            }),
+            CP.wait(REFUSAL_WAIT_MS).then(function () { return {}; }),
+        ]);
+    };
+
     CP.defaultMessages = {
         next_gateway: "We couldn’t process your payment due to a temporary connection issue. Please try again.",
         retry_same: "Your payment was declined. Please check your card details or use another card.",
         three_ds_failed: "Your bank did not confirm the payment. Please try again.",
+        card_data: "Your payment was declined. Please check your card details and try again.",
+        other_card: "Your payment was declined. Please use another card.",
         again: "Your payment was not completed and you were not charged. Please press Pay again.",
         stop: "Your payment was declined. Please contact your bank or use another card.",
         verify: "We are checking the status of your payment. Please do not pay again.",
         pending: "We could not confirm your payment. Please try again.",
-        try_again: "Try again",
     };
 
     CP.wait = function (ms) {

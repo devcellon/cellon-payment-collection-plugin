@@ -4,7 +4,8 @@
 .cpc-checkout [hidden], .cpc-checkout[hidden] { display: none !important; }
 .cpc-box { position: relative; }
 .cpc-host { min-height: 48px; }
-.cpc-box[data-status="succeeded"] .cpc-host { display: none; }
+.cpc-box[data-status="succeeded"] .cpc-host,
+.cpc-box[data-status="failed"] .cpc-host { display: none; }
 /* Another box is taking a payment: this one waits (the server refuses a second payment as well). */
 .cpc-box[data-locked] { opacity: .45; pointer-events: none; }
 /* A payment is being checked ("do not pay again"): the form and the wallet buttons stay on the page, not usable. */

@@ -94,8 +94,8 @@ class Common_Payment_Api implements Payment_Api {
 		return $this->first_sale( 'initiate', $provider, $body );
 	}
 
-	public function confirm( string $provider, array $body ): Api_Response {
-		return $this->first_sale( 'confirm', $provider, $body );
+	public function confirm( string $provider, array $body, ?int $timeout = null ): Api_Response {
+		return $this->first_sale( 'confirm', $provider, $body, $timeout );
 	}
 
 	public function pay( string $provider, array $body, int $timeout ): Api_Response {

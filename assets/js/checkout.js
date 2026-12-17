@@ -291,13 +291,12 @@
             store(pendingKey, value);
             pendingChanged();
         }
-        /** Wait or try again: the notice and the Pay button follow, now and once the wait is over. */
+        /** Wait or try again: the notice follows, now and once the wait is over. */
         function pendingChanged() {
             clearTimeout(holdTimer);
             if (holdLeft() > 0) holdTimer = setTimeout(pendingChanged, holdLeft() + 50);
             if (done) return;
             if (pendingShown && !paying()) say("");
-            units.forEach(function (unit) { unit.relabel(); });
         }
         /** The checkout a gateway's payment belongs to: this page's, or the one that opened the session used again. */
         function clientOf(slug) {
@@ -625,6 +624,7 @@
             var payText = pay ? pay.querySelector(".cpc-pay__label") : null;
             var payLabel = payText ? payText.textContent : "";
             var previous = { status: "idle", slug: "", notice: "" };
+            var notLoaded = false; // no card gateway could load: the button reloads the page
 
             if (!gateways.length) {
                 box.hidden = true;
@@ -662,23 +662,23 @@
                     if (isDirect) {
                         // A direct provider that cannot load (no client id, not eligible) leaves quietly
                         if (!attempts.some(function (a) { return a.failure && a.failure.stage !== "load" && a.failure.stage !== "intent"; })) box.hidden = true;
-                    } else {
-                        say(paid ? messages.failed : messages.unavailable);
+                    } else if (paid) {
+                        say(messages.failed);
                         // Every card gateway is used up: no empty card frame under "Or Pay with Card" (the
                         // notice lives outside the box; wallets / PayPal above stay)
                         box.hidden = true;
+                    } else {
+                        // Not one could load (connection, blocked scripts) and nothing was paid: never a page without
+                        // anything to press. The button reloads the page, and PayPal shows beside the open card form
+                        notLoaded = true;
+                        cardFailed = true;
+                        render();
+                        say(messages.unavailable);
                     }
                     syncLayout();
                     emit(root, "exhausted", { box: isDirect ? "direct" : "chain", attempts: attempts });
                 },
             });
-
-            /** The Pay button says "Try again" after a payment that was not confirmed. */
-            function relabel() {
-                var text = messages.try_again == null ? CP.defaultMessages.try_again : messages.try_again; // "" keeps the normal text
-                var again = pending && holdLeft() <= 0 ? text : "";
-                if (payText) payText.textContent = checkout.getState().status === "processing" ? (labels.processing || payLabel) : again || payLabel;
-            }
 
             function render() {
                 var state = checkout.getState();
@@ -704,9 +704,10 @@
                 }
                 if (state.status === "failed" || (state.status === "ready" && previous.status === "processing")) preloader(site, false);
 
-                pay.hidden = !(state.needsPayButton && (state.status === "ready" || state.status === "processing"));
-                pay.disabled = state.status !== "ready";
-                relabel();
+                pay.hidden = !notLoaded && !(state.needsPayButton && (state.status === "ready" || state.status === "processing"));
+                pay.disabled = !notLoaded && state.status !== "ready";
+                // Two texts only: the page's Pay text and the processing text (both the site's ACF)
+                if (payText) payText.textContent = state.status === "processing" ? labels.processing || payLabel : payLabel;
                 actions.hidden = pay.hidden;
                 if (state.status === "failed" && isDirect) box.hidden = true;
 
@@ -717,6 +718,8 @@
             }
 
             pay.addEventListener("click", function () {
+                // The whole page: the browser would join a new request for a script to the one that hangs
+                if (notLoaded) return window.location.reload();
                 if (!emailOk(true)) return;
                 checkout.submit();
             });
@@ -730,15 +733,17 @@
             render();
             checkout.attach(host);
             box.cellonCheckout = checkout;
-            return { box: box, checkout: checkout, gateways: gateways, isDirect: isDirect, relabel: relabel };
+            return { box: box, checkout: checkout, gateways: gateways, isDirect: isDirect };
         }
 
-        /** The card gateways after this one in the chain; none when a decline never switches (max_switches 0). */
-        function chainAfter(slug) {
+        /** The card gateways of the chain at these places from this one (0: itself, 1: the next …). */
+        function chainPart(slug, from, to) {
             var slugs = CP.normalizeGateways(config.chain).map(function (gateway) { return gateway.slug; });
             var at = slugs.indexOf(slug);
-            if (at === -1 || policy.maxDeclineSwitches === 0) return [];
-            return config.chain.filter(function (detail) { return slugs.indexOf(String(detail.payment_provider_slug || "").toLowerCase()) > at; });
+            return at === -1 ? [] : config.chain.filter(function (detail) {
+                var place = slugs.indexOf(String(detail.payment_provider_slug || "").toLowerCase()) - at;
+                return place >= from && place <= to;
+            });
         }
 
         function mountAll() {
@@ -776,7 +781,7 @@
             var resumeAccount = resume.account != null ? String(resume.account) : null;
             // The gateway's confirm fields, or a promise of them (Adyen finishes its session in Adyen Web first)
             Promise.resolve().then(function () {
-                return resumeDef.resume.body(resume.reference, options[resume.provider] || {});
+                return resumeDef.resume.body(resume.reference, options[resume.provider] || {}, resumeClient.forGateway({ slug: resume.provider, accountId: resumeAccount }, {}));
             }).then(function (body) {
                 var resumeBody = body || {};
                 // The account the payment was made on (the server's record of it)
@@ -818,13 +823,15 @@
                 var undecided = CP.stillPending(error);
                 if (undecided) keepPending({ rest: resume.rest, provider: resume.provider, email: "", at: Date.now() });
                 // A decline the gateway reports itself (Adyen: refused after the bank's page): the customer may pay again,
-                // on the next gateway when it is one that moves on and there is one
-                var notice = error && error.isGatewayError && error.stage === "payment" ? CP.declineNotice(error) : "";
-                var later = notice && CP.decide({ gateway: resume.provider, stage: "payment", code: error.code }) === "next_gateway" ? chainAfter(resume.provider) : [];
-                if (later.length) {
-                    config.chain = later;
-                    notice = "next_gateway";
-                }
+                // on the next gateway when it is one that moves on and there is one (max_switches 0: never). Else on this
+                // gateway's form, not an earlier one's; a hard decline goes to no other gateway after it either
+                var declined = error && error.isGatewayError && error.stage === "payment" ? { gateway: resume.provider, stage: "payment", code: error.code } : null;
+                var decision = declined ? CP.decide(declined) : "";
+                var notice = declined ? CP.declineNotice(declined, decision) : "";
+                var later = decision === "next_gateway" && policy.maxDeclineSwitches !== 0 ? chainPart(resume.provider, 1, Infinity) : [];
+                if (later.length) notice = "next_gateway";
+                else if (declined) later = chainPart(resume.provider, 0, decision === "stop" ? 0 : Infinity);
+                if (later.length) config.chain = later;
                 say(undecided ? "" : notice ? messages[notice] || CP.defaultMessages[notice] : error && error.message);
                 mountAll();
             });

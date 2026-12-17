@@ -531,12 +531,14 @@ final class Shortcode {
 				'retry_same'   => __( 'Your payment was declined. Please check your card details or use another card.', 'cellon-payment-collection' ),
 				// 3D Secure (Evervault): the bank did not confirm (PAYMENT_3DS_FAILED); a session the API could not use
 				'three_ds_failed' => __( 'Your bank did not confirm the payment. Please try again.', 'cellon-payment-collection' ),
+				// A decline whose reason is known (Adyen): wrong card data; not enough money, or a card that will never pass
+				'card_data'    => __( 'Your payment was declined. Please check your card details and try again.', 'cellon-payment-collection' ),
+				'other_card'   => __( 'Your payment was declined. Please use another card.', 'cellon-payment-collection' ),
 				'again'        => __( 'Your payment was not completed and you were not charged. Please press Pay again.', 'cellon-payment-collection' ),
 				'stop'         => __( 'Your payment was declined. Please contact your bank or use another card.', 'cellon-payment-collection' ),
 				'verify'       => __( 'We are checking the status of your payment. Please do not pay again.', 'cellon-payment-collection' ),
-				// The form is back and the last payment was not confirmed: the notice, and the Pay button's text
+				// The form is back and the last payment was not confirmed
 				'pending'      => __( 'We could not confirm your payment. Please try again.', 'cellon-payment-collection' ),
-				'try_again'    => __( 'Try again', 'cellon-payment-collection' ),
 				'unavailable'  => __( 'Payment is not available right now. Please try again in a few minutes.', 'cellon-payment-collection' ),
 				'failed'       => __( 'Your payment could not be completed. Please try again later or contact support.', 'cellon-payment-collection' ),
 				'processing'   => __( 'Processing your payment… Please wait.', 'cellon-payment-collection' ),
