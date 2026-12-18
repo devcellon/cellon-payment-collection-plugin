@@ -109,18 +109,12 @@
         return (options && options.mode) || (gateway && gateway.checkoutMode) || "checkout";
     }
 
-    function hasApplePay() {
-        return "ApplePaySession" in window && !!window.ApplePaySession;
-    }
-
     function toSession(session) {
         if (!session) return null;
         var body = {};
         Object.keys(SESSION_KEYS).forEach(function (key) {
             if (session[key] !== undefined && session[key] !== "") body[SESSION_KEYS[key]] = session[key];
         });
-        // "wallet": the wallet this browser can show
-        if (body.single_payment_method === "wallet") body.single_payment_method = hasApplePay() ? "wallet_apple_pay_direct" : "wallet_google_pay";
         return Object.keys(body).length ? body : null;
     }
 
@@ -245,20 +239,43 @@
     }
 
     /**
-     * Google Pay / Apple Pay beside BLOX. BLOX has no wallets, so a second session (single payment method
-     * "wallet": Apple Pay where ApplePaySession exists, else Google Pay) runs the launcher in wallet button
-     * mode (data-button-mode="wallet"): BridgerPay's wallet script draws the native Google Pay / Apple Pay
-     * button in the page's wallet slot, like Stripe's and Solidgate's, and shows its own 3DS modal. It reports
-     * on `[bp][checkout:<cashier_key>]:wallet-*` events and pays its own order_id; a decline there is a
-     * decline of this gateway. Any problem before the customer pays only leaves the slot empty.
+     * Google Pay / Apple Pay beside BLOX. BLOX has no wallets, and a session carries one wallet only, so each
+     * button has its own session: Apple Pay and Google Pay (BridgerPay shows each where the device has it). The
+     * sessions open one after the other (one intent at a time per checkout). Returns { destroy } for all, or null.
      */
     function mountWallet(ctx, isLive) {
         var settings = ctx.options || {};
         var slot = settings.walletContainerId ? document.getElementById(settings.walletContainerId) : null;
         if (!slot || settings.wallet === false) return Promise.resolve(null);
 
+        var types = ["wallet_apple_pay_direct", "wallet_google_pay"];
+        var buttons = [];
+        return types.reduce(function (done, type) {
+            return done.then(function () {
+                if (!isLive()) return null;
+                return mountWalletButton(ctx, isLive, slot, type).then(function (button) {
+                    if (button) buttons.push(button);
+                });
+            });
+        }, Promise.resolve()).then(function () {
+            if (!buttons.length) return null;
+            return { destroy: function () { buttons.forEach(function (button) { button.destroy(); }); } };
+        });
+    }
+
+    /**
+     * One wallet button (type: the session's single payment method). The launcher runs in wallet button mode
+     * (data-button-mode="wallet"): BridgerPay's wallet script draws the native Google Pay / Apple Pay button in
+     * the page's wallet slot, like Stripe's and Solidgate's, and shows its own 3DS modal. It reports on
+     * `[bp][checkout:<cashier_key>]:wallet-*` events and pays its own order_id; a decline there is a decline of
+     * this gateway. Any problem before the customer pays only leaves its button out. The slot's data-wallets =
+     * how many buttons show (2: each the full width, one under the other, Apple Pay first; see checkout.css).
+     */
+    function mountWalletButton(ctx, isLive, slot, type) {
+        var settings = ctx.options || {};
+        var apple = type === "wallet_apple_pay_direct";
         var session = toSession(assign({}, settings.session, settings.walletSession, {
-            singlePaymentMethod: "wallet",
+            singlePaymentMethod: type,
             alwaysVisibleInputs: undefined,
             hideLanguagesDropdown: true,
         }));
@@ -272,7 +289,7 @@
             var host = document.createElement("div");
             // Built off screen; it moves into the slot once its button is ready (the page shows the wallet
             // row whenever the slot has children)
-            host.className = "cellon-bridgerpay__wallet cellon-bridgerpay__wallet--pending";
+            host.className = "cellon-bridgerpay__wallet cellon-bridgerpay__wallet--" + (apple ? "apple" : "google") + " cellon-bridgerpay__wallet--pending";
             var size = settings.walletButton || {};
             var radius = parseInt(cssSize(size.borderRadius, "4px"), 10);
             host.style.setProperty("--cellon-bp-wallet-height", cssSize(size.height, "50px"));
@@ -292,10 +309,16 @@
                 window.addEventListener(prefix + name, listener);
                 listeners.push([prefix + name, listener]);
             }
+            function count() {
+                var shown = slot.querySelectorAll(".cellon-bridgerpay__wallet").length;
+                if (shown) slot.setAttribute("data-wallets", String(shown));
+                else slot.removeAttribute("data-wallets");
+            }
             function remove() {
                 listeners.forEach(function (entry) { window.removeEventListener(entry[0], entry[1]); });
                 listeners = [];
                 if (host.parentNode) host.parentNode.removeChild(host);
+                count();
             }
             function confirm(paid, fallback) {
                 settled = true;
@@ -312,7 +335,8 @@
 
             on("wallet-button-is-ready", function () {
                 host.classList.remove("cellon-bridgerpay__wallet--pending");
-                slot.appendChild(host);
+                slot.insertBefore(host, apple ? slot.firstChild : null); // Apple Pay's first
+                count();
             });
             // No wallet on this device or browser, or the account has none enabled
             on("wallet-provider-cannot-be-used", remove);
@@ -420,7 +444,7 @@
                     events.ready();
                     var live = true, busy = false, wallet = null;
                     var isLive = function () { return live; };
-                    // Its own session, opened after the card session (one intent at a time per checkout)
+                    // The wallets' own sessions, opened after the card session (one intent at a time per checkout)
                     mountWallet(ctx, isLive).then(function (mounted) {
                         if (mounted && !live) mounted.destroy();
                         else wallet = mounted;

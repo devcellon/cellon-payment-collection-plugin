@@ -40,6 +40,9 @@
 .cpc-checkout .cpc-wallets > * { width: 100%; max-width: 100%; }
 .cpc-checkout .cpc-wallets :is(.gpay-card-info-container-fill, .gpay-card-info-container, button.gpay-button) { width: 100% !important; min-width: 0 !important; }
 .cpc-checkout .cpc-wallets apple-pay-button { display: block; width: 100%; --apple-pay-button-width: 100%; }
+/* Apple Pay + Google Pay together (data-wallets="2"), whichever gateway draws them: each the full width, one under
+ * the other; PayPal full width under them (data-wallets="2" above) */
+.cpc-checkout :is(.cpc-wallets, .cpc-adyen__wallets)[data-wallets="2"] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 
 /* Solidgate form iframe, as the themes' solidgate.js sizes it */
 .cpc-box[data-gateway="solidgate"] .cpc-host iframe { width: 100% !important; left: 0 !important; border: 0; min-height: 288px; }
@@ -48,13 +51,10 @@
 /* Evervault: card form under the wallets, and its Apple Pay / Google Pay button filling the wallet slot */
 .cpc-box[data-gateway="evervault"] .cpc-evervault { margin-top: 15px; min-height: 120px; }
 .cpc-checkout .cellon-evervault__wallet { width: 100%; min-height: 50px; }
-/* Evervault's Google Pay + Apple Pay together (Chrome, Edge, Firefox on a computer): side by side on their own row
- * (data-wallets="2" above), one under the other when the row is narrow */
-.cpc-checkout .cpc-wallets[data-wallets="2"]:has(> .cellon-evervault__wallet) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; }
 
 /* Adyen: Adyen Web's card form alone in its box (number, expiry, CVC, no name) in the site's look: 48 px fields,
- * visible borders. Its Apple Pay / Google Pay buttons fill the wallet slot like Evervault's: side by side on their own
- * row when both show, one under the other when the row is narrow; above the card form on a page without a slot */
+ * visible borders. Its Apple Pay / Google Pay buttons fill the wallet slot like Evervault's: one under the other when
+ * both show (see the wallets above); above the card form on a page without a slot */
 /* Right under the page's email field (its own margin is the gap); labels and hints on the left even where the theme
  * centres the checkout (iqpro's payment dialog) */
 .cpc-box[data-gateway="adyen"] .cpc-adyen { margin-top: 0; min-height: 150px; text-align: start; }
@@ -67,7 +67,6 @@
 .cpc-checkout .cellon-adyen__wallet button.gpay-button:not(:focus-visible) { outline: 0 !important; }
 .cpc-checkout .cellon-adyen__wallet .gpay-card-info-iframe { top: 0 !important; }
 .cpc-checkout .cellon-adyen__wallet apple-pay-button { --apple-pay-button-border-radius: 4px; }
-.cpc-checkout :is(.cpc-wallets, .cpc-adyen__wallets)[data-wallets="2"]:has(> .cellon-adyen__wallet) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; }
 .cpc-checkout .cpc-adyen__wallets { margin: 0 0 15px; }
 .cpc-checkout .cpc-adyen__wallets:not([data-wallets]) { display: none; }
 /* A payment the bank checks (3-D Secure) shows the bank's page as a popup: Adyen draws it in the card form's box (in

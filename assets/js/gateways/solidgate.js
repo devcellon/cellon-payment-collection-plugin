@@ -33,11 +33,7 @@
         return typeof value === "number" ? value + "px" : value;
     }
 
-    function hasApplePay() {
-        return "ApplePaySession" in window && !!window.ApplePaySession;
-    }
-
-    /** Solidgate's wallet button in the page's container: Apple Pay where the browser has it, else Google Pay. */
+    /** Solidgate's wallet buttons in the page's container: Apple Pay and Google Pay (Solidgate shows each where the device has it). */
     function walletParams(options) {
         if (!options) return {};
         if (options.hideWallets) {
@@ -45,13 +41,8 @@
         }
         var containerId = options.walletContainerId;
         if (!containerId) return {};
-        if (hasApplePay()) {
-            return {
-                applePayButtonParams: assign({ integrationType: "js", containerId: containerId }, options.applePayButtonParams),
-                googlePayButtonParams: { enabled: false },
-            };
-        }
         return {
+            applePayButtonParams: assign({ integrationType: "js", containerId: containerId }, options.applePayButtonParams),
             googlePayButtonParams: assign({
                 containerId: containerId,
                 color: "black",
@@ -119,9 +110,12 @@
 
                 var submitted = false;
                 var walletTimer = null;
+                var slot = walletOnly ? null : document.getElementById(options.walletContainerId || "");
                 form.on("mounted", function (event) {
                     var entity = event && event.data && event.data.entity;
                     if (!walletOnly) {
+                        // data-wallets = how many wallet buttons show (2: one under the other, see checkout.css)
+                        if (slot && (entity === "applebtn" || entity === "googlebtn")) slot.setAttribute("data-wallets", String(slot.children.length));
                         if (!entity || entity === "form") events.ready();
                         return;
                     }
@@ -168,6 +162,7 @@
                     destroy: function () {
                         clearTimeout(walletTimer);
                         if (form.destroy) form.destroy();
+                        if (slot) slot.removeAttribute("data-wallets");
                     },
                 };
             });

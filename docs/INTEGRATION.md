@@ -141,7 +141,7 @@ The wrapper around it stays in the template, whichever layout the page uses:
 | `separator` | `Or Pay with Card` (translated, §7) | Line between the express row and the card form. |
 | `card_reveal` | empty | Label of a button (`.credit-btn .btn-green`) that replaces the separator and opens the card form. The form (`#paymentFrm.cpc-card` with theme ids) stays closed until then; the express row hides while it is open, and shows again above the open form once a card payment failed (PayPal and the wallets stay offered next to the card form). The checkout pages of wwpersonality's JP / KO templates use it. |
 | `card_back`, `card_back_icon` | empty | With `card_reveal`: text and image URL of the link (`.back-btn`) that closes the card form again. |
-| `express_layout` | `row` | Wallets (Google Pay / Apple Pay) and PayPal. `row`: side by side, one per row when there is no room for two, a single button full width, two wallets on a row of their own with PayPal under them. `stack`: every button a full-width row. The plugin lays this row out itself, whatever the theme's old `#gpay_btn` / `#paypal-button-container` CSS says. |
+| `express_layout` | `row` | Wallets (Google Pay / Apple Pay) and PayPal. `row`: side by side, one per row when there is no room for two, a single button full width, two wallets each full width, one under the other, with PayPal under them. `stack`: every button a full-width row. The plugin lays this row out itself, whatever the theme's old `#gpay_btn` / `#paypal-button-container` CSS says. |
 | `switch_on` | `soft` | Which declines move to the next provider (§6): `soft` only those another acquirer may approve. |
 | `last_gateway` | `fail` | A decline on the last provider that would have moved on (§6) ends the checkout; `retry` keeps its form for another card (such a decline, or an API error after Pay). A card error the customer fixes on the form and a hard decline keep the form either way. |
 | `max_switches` | empty | Switches after a **declined** payment. Empty: every card provider once (Stripe → BridgerPay → Solidgate), then `last_gateway` applies. `1`: one fallback only. A provider that fails to load is always skipped. |
@@ -377,11 +377,12 @@ The theme's `.preload` overlay shows while a payment is recorded and before the 
   - The theme font and colours.
 - **Solidgate:**
   - Form parameters and styles as in each site's `solidgate.js`: no cardholder field, CVV hidden, orange submit button.
-  - Apple Pay or Google Pay button in `#gpay_btn`, with the class `solid_gpay` while Solidgate is active.
+  - Apple Pay and Google Pay in `#gpay_btn` (Solidgate shows each where the device has it), with the class `solid_gpay` while Solidgate is active; both: each the full width, one under the other.
 - **PayPal:** blue button, 50 px on iqpro and 55 px on the others; `disable-funding=credit,card,paylater,venmo`; `vault=true`.
 - **BridgerPay:**
   - Checkout widget: `credit_card` only, light theme, "Pay" button.
   - BLOX: the site font and the card placeholder.
+  - BLOX wallets in `#gpay_btn`: Apple Pay and Google Pay (BridgerPay shows each where the device has it), each the full width, one under the other. A BridgerPay session carries one wallet, so each button has its own wallet session (two intents besides the card's), opened after the card session, one after the other.
 - **Evervault** (Evervault's own UI Components only, so any processor behind the Evervault account works unchanged):
   - Card form (`clean` theme) with the page's Pay button and email field; labels and placeholders in ja, ko and en (others English). Incomplete fields are marked by the form and are not a payment attempt.
   - Apple Pay where the browser has it, else Google Pay: Evervault's button in the wallet slot (`#gpay_btn`), black, as tall as the PayPal button (55 px; iqpro 50 px). Needs HTTPS and the Evervault merchant (provider list `merchant_id`, which the API sends; the `cellon_payment_collection_evervault_merchant_id` filter overrides it); Apple Pay also a domain registered with that merchant. Without them only the card form shows. A one-off payment for the first sale: the cross-sale and renewals are charged later by the backend with the saved payment method. The sheet asks for the payer's email (Google Pay `emailRequired`, Apple Pay `requestPayerDetails`); it goes with the payment as `wallet.email` for the gateway side only, never to the Cellon customer (Nexus collects it later by cron).
