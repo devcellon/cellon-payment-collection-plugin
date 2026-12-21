@@ -31,7 +31,7 @@
  * tab saved when it opened it, and returns the confirm's fields. Without them (another tab or browser) the page cannot
  * tell: it waits for the webhook (outcome_unknown), never takes a new payment first.
  *
- * Options (Adyen_Provider::browser_options): sdk { version, integrity }, locale, translations, methods, card,
+ * Options (Adyen_Provider::browser_options): sdk { version, integrity, url }, locale, translations, methods, card,
  * applePayRecurring, shopperEmail, reopenOnEmail, wallets { containerId }.
  */
 (function (window, document) {
@@ -63,15 +63,22 @@
         try { window.sessionStorage.removeItem(SAVED + id); } catch (e) { /* ignore */ }
     }
 
-    /** Adyen Web (pinned version, SRI) from the CDN of the account's region. */
-    function loadSdk(sdk, environment) {
-        if (!sdk || !sdk.version) return Promise.reject(CP.GatewayError("load", "missing_sdk_version", "No Adyen Web version configured"));
-        var base = "https://checkoutshopper-" + environment + ".cdn.adyen.com/checkoutshopper/sdk/" + sdk.version + "/";
+    function loadFrom(base, sdk) {
         var integrity = sdk.integrity || {};
         return Promise.all([
             CP.loadScript(base + "adyen.js", { globalName: "AdyenWeb", integrity: integrity.js, timeoutMs: 20000 }),
             CP.loadStyle(base + "adyen.css", { integrity: integrity.css }),
-        ]).then(function (loaded) {
+        ]);
+    }
+
+    /**
+     * Adyen Web (pinned version, SRI): the site's own copy (sdk.url). Adyen's CDN has the same files, but needs seconds
+     * for them far from Europe, so it is only asked when the copy cannot be loaded.
+     */
+    function loadSdk(sdk, environment) {
+        if (!sdk || !sdk.version) return Promise.reject(CP.GatewayError("load", "missing_sdk_version", "No Adyen Web version configured"));
+        var cdn = "https://checkoutshopper-" + environment + ".cdn.adyen.com/checkoutshopper/sdk/" + sdk.version + "/";
+        return (sdk.url ? loadFrom(sdk.url, sdk).catch(function () { return loadFrom(cdn, sdk); }) : loadFrom(cdn, sdk)).then(function (loaded) {
             var web = loaded[0];
             if (!web || typeof web.AdyenCheckout !== "function" || typeof web.Card !== "function") {
                 throw CP.GatewayError("load", "sdk_missing_parts", "Adyen Web loaded without AdyenCheckout / Card");
@@ -99,7 +106,7 @@
         return afterBank ? "refused_after_bank" : "refused";
     }
 
-    /** A failed result → { code, message } for core.js, with the API's reason for a refusal; { paid } when it was paid after all. */
+    /** A failed result → { code, declineCode, message } for core.js, with the API's reason for a refusal; { paid } when it was paid after all. */
     function failedResult(api, accountId, sessionId, result, afterBank) {
         var resultCode = (result && result.resultCode) || "Refused";
         var failure = { code: failedCode(resultCode, afterBank), message: "Adyen: " + resultCode + (afterBank ? " after the bank's 3-D Secure page" : "") };
@@ -108,7 +115,8 @@
             if (answer.paid) return { paid: answer.paid };
             var reason = String(answer.code || "").toLowerCase();
             if (REASONS.indexOf(reason) !== -1) failure.code = reason;
-            failure.message += " (" + (answer.code || "no answer") + ")";
+            failure.declineCode = answer.declineCode; // Adyen's refusalReasonCode ("24": wrong CVC): told, not decided on
+            failure.message += " (" + (answer.code || "no answer") + (answer.declineCode ? ", " + answer.declineCode : "") + ")";
             return failure;
         });
     }
@@ -204,9 +212,9 @@
         var again = page.unansweredSession ? page.unansweredSession(SLUG) : null;
         if (!again) return open(ctx, null);
         return open(ctx, again).catch(function () {
+            ctx.events.progress(); // ends here when the chain left Adyen meanwhile: that session may still be good
             // That session is over (Adyen keeps it for an hour): a new one, and the page waits for the first payment
             page.sessionEnded(SLUG);
-            ctx.events.progress();
             return open(ctx, null);
         });
     }
@@ -220,6 +228,9 @@
 
         var fields = { return_url: returnUrl() };
         if (settings.locale) fields.shopper_locale = settings.locale;
+
+        // Beside the session request, not after it; a failure counts when loadSdk() asks for it below
+        if (settings.sdk && settings.sdk.url) loadFrom(settings.sdk.url, settings.sdk).catch(function () { /* see loadSdk() */ });
 
         return (again ? Promise.resolve(again.intent) : api.intent(fields)).catch(function (error) { throw CP.atStage("intent", error); }).then(function (intent) {
             var session = intent && intent.session;
@@ -384,7 +395,7 @@
                         failedResult(api, accountId, session.id, result, afterBank).then(function (failure) {
                             asking = false;
                             if (failure.paid) return finished(failure.paid);
-                            events.failed({ stage: "payment", code: failure.code, message: failure.message, raw: result });
+                            events.failed({ stage: "payment", code: failure.code, declineCode: failure.declineCode, message: failure.message, raw: result });
                         });
                     },
 

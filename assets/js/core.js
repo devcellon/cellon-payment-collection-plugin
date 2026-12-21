@@ -346,7 +346,7 @@
 
         pending[src] = new Promise(function (resolve, reject) {
             var script = document.createElement("script");
-            var timer = setTimeout(function () { fail("sdk_timeout", src + " did not load in time"); }, opts.timeoutMs || 15000);
+            var timer = setTimeout(function () { fail("sdk_timeout", src + " did not load in time"); }, opts.timeoutMs || 30000);
             function fail(code, message) {
                 clearTimeout(timer);
                 delete pending[src];
@@ -514,26 +514,27 @@
         return failure.stage === "payment" && !!codes[String(failure.code || "").toLowerCase()];
     };
 
-    var REFUSAL_WAIT_MS = 7000; // the server waits 5 s for the API (Payment_Orchestrator::refusal_timeout)
+    var REFUSAL_WAIT_MS = 10000; // the server waits 8 s for the API (Payment_Orchestrator::refusal_timeout)
 
     /**
      * The provider refused the payment and the page knows no more: the API reads the result from the provider and says
-     * why. → { code } (data.code), { paid: data } when the sale is recorded after all, or {} without an answer in time:
-     * the customer never waits long for a reason.
+     * why. → { code, declineCode } (data.code, data.decline_code: the provider's own number), { paid: data } when the
+     * sale is recorded after all, or {} without an answer in time: the customer never waits long for a reason.
      */
     CP.refusalReason = function (api, fields, accountId) {
         return Promise.race([
             api.refused(fields, accountId).then(function (data) {
                 return data && data.paid === true ? { paid: data } : {};
             }, function (error) {
-                return { code: String((error && error.code) || "") };
+                return { code: String((error && error.code) || ""), declineCode: (error && error.data && error.data.decline_code) || undefined };
             }),
             CP.wait(REFUSAL_WAIT_MS).then(function () { return {}; }),
         ]);
     };
 
     CP.defaultMessages = {
-        next_gateway: "We couldn’t process your payment due to a temporary connection issue. Please try again.",
+        next_gateway: "Your payment was not approved. Please try again or use another card.",
+        not_processed: "We couldn’t process your payment due to a temporary connection issue. Please try again.",
         retry_same: "Your payment was declined. Please check your card details or use another card.",
         three_ds_failed: "Your bank did not confirm the payment. Please try again.",
         card_data: "Your payment was declined. Please check your card details and try again.",

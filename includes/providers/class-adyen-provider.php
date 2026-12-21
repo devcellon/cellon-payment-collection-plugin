@@ -20,7 +20,8 @@
  *              pays again first (Payment_Orchestrator::settle(), core.js decide: a confirm error is "verify")
  *   refused  The same confirm after Adyen refused the payment (the browser adds refused: true, not sent on): data.code
  *            says why, PAYMENT_CARD_DATA_INVALID / PAYMENT_DECLINED_FUNDS / PAYMENT_3DS_FAILED / PAYMENT_DECLINED /
- *            PAYMENT_HARD_DECLINED / PAYMENT_BLOCKED, or PAYMENT_NOT_SUCCESSFUL: the next provider (adyen.js, contract A5)
+ *            PAYMENT_HARD_DECLINED / PAYMENT_BLOCKED, or PAYMENT_NOT_SUCCESSFUL: the next provider (adyen.js, contract A5).
+ *            With data.decline_code / data.decline_reason: Adyen's refusalReasonCode and refusalReason
  *
  * The email (dummy-email checkouts): for a card, the address typed in the page's email field; for Apple Pay / Google
  * Pay, the address of the wallet's sheet. It goes with the intent when the page has it then, to Adyen as shopperEmail
@@ -43,7 +44,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Adyen_Provider extends Abstract_Provider {
 
-	/** Adyen Web version the page loads, with the SRI hashes of its files (the same files on every Adyen CDN region). */
+	/**
+	 * Adyen Web version the page loads, with the SRI hashes of its files (the same files on every Adyen CDN region). The
+	 * page gets them from this plugin, assets/vendor/adyen/<version>/: Adyen's CDN is slow far from Europe.
+	 */
 	const SDK_VERSION = '6.50.0';
 
 	const SDK_INTEGRITY = [
@@ -318,7 +322,7 @@ class Adyen_Provider extends Abstract_Provider {
 		$texts['managementURL'] = is_string( $recurring['managementURL'] ?? null ) ? esc_url_raw( $recurring['managementURL'], [ 'https', 'http' ] ) : '';
 
 		$options = [
-			'sdk'               => [ 'version' => self::SDK_VERSION, 'integrity' => self::SDK_INTEGRITY ],
+			'sdk'               => [ 'version' => self::SDK_VERSION, 'integrity' => self::SDK_INTEGRITY, 'url' => CELLON_PC_URL . 'assets/vendor/adyen/' . self::SDK_VERSION . '/' ],
 			'locale'            => $locale,
 			'methods'           => $methods,
 			'card'              => $card,

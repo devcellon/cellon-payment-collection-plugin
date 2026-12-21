@@ -1,0 +1,2 @@
+# Adyen Web is loaded with SRI hashes: keep its bytes exactly as Adyen ships them (no line-ending changes)
+assets/vendor/** -text

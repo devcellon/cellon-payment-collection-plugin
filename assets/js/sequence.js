@@ -3,7 +3,7 @@
  * Mounts the providers of one box one at a time, lowest order first, and moves to the next one in the
  * same place (no page reload) when the failover policy says so:
  *   - a provider that fails to load (SDK, key, intent / API error) is skipped silently and does not count
- *     as a switch;
+ *     as a switch; its start ends there, and it is never skipped while the customer pays with its wallet button;
  *   - a declined payment moves to the next provider at most `maxDeclineSwitches` times (default 1); after
  *     that the customer stays on the current provider (`lastGatewayDecline` "retry") or the box ends ("fail");
  *     only a decline that would move on ends it: a card error the customer fixes on the form and a hard
@@ -51,7 +51,7 @@
      *   switchOn            soft | fixable | all (default soft): which declines move on
      *   lastGatewayDecline  retry (default) | fail
      *   switchDelayMs       pause with the notice before the next provider mounts (default 0)
-     *   readyTimeoutMs      a provider not ready by then failed to load (default 20000)
+     *   readyTimeoutMs      a provider not ready by then failed to load (default 30000, the same for every gateway)
      *                       A gateway with `loadStepMs` (Adyen) is left sooner: no step of its loading (script, session,
      *                       form) may take longer than that, so one that hangs goes soon and a slow one keeps its time
      *   emailRemountDelayMs (default 400)
@@ -223,15 +223,36 @@
         this.host = host;
 
         var live = function () { return id === self.mountId; };
+        /** Ends the start of a gateway the chain left while it loaded: no next step of it runs behind the next form. */
+        var goOn = function () {
+            if (!live()) throw CP.GatewayError("load", "left", gateway.slug + " was left while it loaded");
+        };
+        // A wallet button may show before the form, and the customer pays with it. A form that does not load never ends
+        // that payment (another gateway would charge again): it counts once the payment is over without a sale
+        var formShown = false, missed = null;
+        var notLoaded = function (failure) {
+            if (live() && !formShown && BUSY.indexOf(self.state.status) !== -1) missed = failure;
+            else return self.fail(id, failure);
+        };
+        var paymentOver = function () {
+            if (!live() || formShown || self.state.status !== "ready") return;
+            if (missed) return self.fail(id, missed);
+            // The form is still on its way: no Pay button without it, and its time goes on (a failed payment stopped it)
+            self.set({ status: "loading" });
+            limit(stepMs);
+        };
         var stepMs = CP.capability(def, "loadStepMs", this.optionsFor(gateway), gateway) || Infinity;
-        var giveUpAt = Date.now() + (this.opts.readyTimeoutMs || 20000);
-        /** The next step of the loading starts now; without loadStepMs only the whole time counts. */
-        var step = function (ms) {
-            if (!live() || self.state.status !== "loading") return;
+        var giveUpAt = Date.now() + (this.opts.readyTimeoutMs || 30000);
+        /** The form has this long from now, never longer than what is left of its whole time. */
+        var limit = function (ms) {
             clearTimeout(self.readyTimer);
             self.readyTimer = setTimeout(function () {
-                self.fail(id, { gateway: gateway.slug, stage: "load", code: "ready_timeout", message: gateway.slug + " was not ready in time" });
+                notLoaded({ gateway: gateway.slug, stage: "load", code: "ready_timeout", message: gateway.slug + " was not ready in time" });
             }, Math.max(0, Math.min(ms, giveUpAt - Date.now())));
+        };
+        /** The next step of the loading starts now; without loadStepMs only the whole time counts. */
+        var step = function (ms) {
+            if (live() && self.state.status === "loading") limit(ms);
         };
         step(stepMs);
 
@@ -240,16 +261,21 @@
         api.intent = function (fields, accountId) {
             step(Math.max(stepMs, INTENT_STEP_MS));
             return sendIntent(fields, accountId).then(function (intent) {
+                goOn();
                 step(stepMs);
                 return intent;
             });
         };
 
         var events = {
-            /** A step of the loading is done (the SDK's script, its start), the form is not there yet. */
-            progress: function () { step(stepMs); },
+            /**
+             * A step of the loading is done (the SDK's script, its start), the form is not there yet. It throws once the
+             * chain left this gateway: call it only inside mount's promise chain.
+             */
+            progress: function () { goOn(); step(stepMs); },
             ready: function () {
                 if (!live()) return;
+                formShown = true;
                 clearTimeout(self.readyTimer);
                 if (self.state.status === "loading") self.set({ status: "ready" });
             },
@@ -266,10 +292,16 @@
                 if (self.opts.onSuccess) self.opts.onSuccess(result);
             },
             failed: function (failure) {
-                self.fail(id, assign({ gateway: gateway.slug }, failure));
+                failure = assign({ gateway: gateway.slug }, failure);
+                if (failure.stage === "load") return notLoaded(failure);
+                self.fail(id, failure);
+                paymentOver();
             },
             cancelled: function () {
-                if (live()) self.set({ status: "ready" });
+                // A sheet closed while its payment is being checked, or after the sale: nothing is over
+                if (!live() || self.state.status === "verify" || self.state.status === "succeeded") return;
+                self.set({ status: "ready" });
+                paymentOver();
             },
             accountChanged: function (next) {
                 if (live()) self.reloadAccount(id, index, next);
@@ -297,7 +329,7 @@
                 self.mounted = mounted || { destroy: function () {} };
             })
             .catch(function (error) {
-                return self.fail(id, CP.toFailure(gateway.slug, error, "load"));
+                return notLoaded(CP.toFailure(gateway.slug, error, "load"));
             });
     };
 
@@ -378,12 +410,14 @@
             // told to enter the card again in the next form (no "processing…" left over a fresh form)
             var silent = (failure.stage === "load" || failure.stage === "intent") && !paying;
             var delay = silent ? 0 : this.opts.switchDelayMs || 0;
+            // "Not approved" only for a decline: a payment that could not start was seen by no bank
+            var told = notice(failure.stage === "payment" ? "next_gateway" : "not_processed");
             var next = function () {
                 if (id !== self.mountId) return; // detached, retried or replaced meanwhile
-                return self.mount(activeIndex + 1, silent ? self.state.notice : notice("next_gateway"));
+                return self.mount(activeIndex + 1, silent ? self.state.notice : told);
             };
             if (delay > 0) {
-                this.set({ attempts: attempts, status: "processing", notice: notice("next_gateway") });
+                this.set({ attempts: attempts, status: "processing", notice: told });
                 return CP.wait(delay).then(next);
             }
             this.set({ attempts: attempts });
@@ -398,7 +432,7 @@
             // Pay that could not start is not a decline: "could not be processed, enter the card again"; a button that
             // makes its own order (PayPal) has no card to re-enter: "could not be completed", the button stays
             if (intentOnClick) return this.stay(id, notice("failed"));
-            return this.stay(id, notice(failure.stage === "intent" ? "next_gateway" : CP.declineNotice(failure)));
+            return this.stay(id, notice(failure.stage === "intent" ? "not_processed" : CP.declineNotice(failure)));
         }
 
         // verify: the customer has nothing to press; the server is asked every verifyPollMs until it knows

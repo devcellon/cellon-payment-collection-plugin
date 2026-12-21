@@ -24,7 +24,8 @@ final class Message_Texts {
 	/** language (an Email_Texts key) => message key => text. "separator" is the line above the card form. */
 	const TEXTS = [
 		'ja' => [
-			'next_gateway' => '一時的な接続の問題により、お支払いを処理できませんでした。もう一度お試しください。',
+			'next_gateway' => 'お支払いが承認されませんでした。もう一度お試しいただくか、別のカードをご利用ください。',
+			'not_processed' => '一時的な接続の問題により、お支払いを処理できませんでした。もう一度お試しください。',
 			'retry_same'   => 'お支払いが承認されませんでした。カード情報をご確認いただくか、別のカードをご利用ください。',
 			'three_ds_failed' => 'カード会社でお支払いの確認が完了しませんでした。もう一度お試しください。',
 			'card_data'    => 'お支払いが承認されませんでした。カード情報をご確認のうえ、もう一度お試しください。',
@@ -41,7 +42,8 @@ final class Message_Texts {
 			'separator'    => 'またはカードで支払う',
 		],
 		'ko' => [
-			'next_gateway' => '일시적인 연결 문제로 결제를 처리하지 못했습니다. 다시 시도해 주세요.',
+			'next_gateway' => '결제가 승인되지 않았습니다. 다시 시도하시거나 다른 카드를 사용해 주세요.',
+			'not_processed' => '일시적인 연결 문제로 결제를 처리하지 못했습니다. 다시 시도해 주세요.',
 			'retry_same'   => '결제가 거절되었습니다. 카드 정보를 확인하시거나 다른 카드를 사용해 주세요.',
 			'three_ds_failed' => '카드사에서 결제를 확인하지 않았습니다. 다시 시도해 주세요.',
 			'card_data'    => '결제가 거절되었습니다. 카드 정보를 확인하신 후 다시 시도해 주세요.',
@@ -58,7 +60,8 @@ final class Message_Texts {
 			'separator'    => '또는 카드로 결제',
 		],
 		'zh' => [
-			'next_gateway' => '由于临时连接问题，我们无法处理您的付款。请重试。',
+			'next_gateway' => '您的付款未获批准。请重试或使用其他银行卡。',
+			'not_processed' => '由于临时连接问题，我们无法处理您的付款。请重试。',
 			'retry_same'   => '您的付款被拒绝。请检查银行卡信息或使用其他银行卡。',
 			'three_ds_failed' => '您的银行未确认此付款。请重试。',
 			'card_data'    => '您的付款被拒绝。请检查银行卡信息后重试。',
@@ -75,7 +78,8 @@ final class Message_Texts {
 			'separator'    => '或使用银行卡支付',
 		],
 		'id' => [
-			'next_gateway' => 'Kami tidak dapat memproses pembayaran Anda karena terjadi masalah koneksi sementara. Silakan coba lagi.',
+			'next_gateway' => 'Pembayaran Anda tidak disetujui. Silakan coba lagi atau gunakan kartu lain.',
+			'not_processed' => 'Kami tidak dapat memproses pembayaran Anda karena terjadi masalah koneksi sementara. Silakan coba lagi.',
 			'retry_same'   => 'Pembayaran Anda ditolak. Silakan periksa detail kartu Anda atau gunakan kartu lain.',
 			'three_ds_failed' => 'Bank Anda tidak mengonfirmasi pembayaran. Silakan coba lagi.',
 			'card_data'    => 'Pembayaran Anda ditolak. Silakan periksa detail kartu Anda lalu coba lagi.',
@@ -92,7 +96,8 @@ final class Message_Texts {
 			'separator'    => 'Atau Bayar dengan Kartu',
 		],
 		'vi' => [
-			'next_gateway' => 'Chúng tôi không thể xử lý thanh toán của bạn do sự cố kết nối tạm thời. Vui lòng thử lại.',
+			'next_gateway' => 'Thanh toán của bạn không được chấp thuận. Vui lòng thử lại hoặc sử dụng thẻ khác.',
+			'not_processed' => 'Chúng tôi không thể xử lý thanh toán của bạn do sự cố kết nối tạm thời. Vui lòng thử lại.',
 			'retry_same'   => 'Thanh toán của bạn bị từ chối. Vui lòng kiểm tra thông tin thẻ hoặc sử dụng thẻ khác.',
 			'three_ds_failed' => 'Ngân hàng của bạn chưa xác nhận thanh toán. Vui lòng thử lại.',
 			'card_data'    => 'Thanh toán của bạn bị từ chối. Vui lòng kiểm tra thông tin thẻ rồi thử lại.',
@@ -109,7 +114,8 @@ final class Message_Texts {
 			'separator'    => 'Hoặc thanh toán bằng thẻ',
 		],
 		'th' => [
-			'next_gateway' => 'เราไม่สามารถดำเนินการชำระเงินของคุณได้เนื่องจากปัญหาการเชื่อมต่อชั่วคราว กรุณาลองอีกครั้ง',
+			'next_gateway' => 'การชำระเงินของคุณไม่ได้รับการอนุมัติ กรุณาลองอีกครั้งหรือใช้บัตรอื่น',
+			'not_processed' => 'เราไม่สามารถดำเนินการชำระเงินของคุณได้เนื่องจากปัญหาการเชื่อมต่อชั่วคราว กรุณาลองอีกครั้ง',
 			'retry_same'   => 'การชำระเงินของคุณถูกปฏิเสธ กรุณาตรวจสอบข้อมูลบัตรหรือใช้บัตรอื่น',
 			'three_ds_failed' => 'ธนาคารของคุณไม่ได้ยืนยันการชำระเงิน กรุณาลองอีกครั้ง',
 			'card_data'    => 'การชำระเงินของคุณถูกปฏิเสธ กรุณาตรวจสอบข้อมูลบัตรแล้วลองอีกครั้ง',
@@ -126,7 +132,8 @@ final class Message_Texts {
 			'separator'    => 'หรือชำระด้วยบัตร',
 		],
 		'ms' => [
-			'next_gateway' => 'Kami tidak dapat memproses pembayaran anda kerana masalah sambungan sementara. Sila cuba lagi.',
+			'next_gateway' => 'Pembayaran anda tidak diluluskan. Sila cuba lagi atau gunakan kad lain.',
+			'not_processed' => 'Kami tidak dapat memproses pembayaran anda kerana masalah sambungan sementara. Sila cuba lagi.',
 			'retry_same'   => 'Pembayaran anda ditolak. Sila semak butiran kad anda atau gunakan kad lain.',
 			'three_ds_failed' => 'Bank anda tidak mengesahkan pembayaran. Sila cuba lagi.',
 			'card_data'    => 'Pembayaran anda ditolak. Sila semak butiran kad anda dan cuba lagi.',

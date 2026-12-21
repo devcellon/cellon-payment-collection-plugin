@@ -412,11 +412,7 @@ final class Payment_Orchestrator {
 			$out                          = $this->pass( $response );
 			$out['body']['data']          = (array) ( $out['body']['data'] ?? [] );
 			$out['body']['data']['stage'] = $stage;
-			$decline                      = $response->data_array()['decline_code'] ?? null;
-			if ( is_scalar( $decline ) && preg_match( '/^[A-Za-z0-9_.-]{1,64}$/', (string) $decline ) ) {
-				$out['body']['data']['decline_code'] = (string) $decline;
-			}
-			return $out;
+			return self::with_decline_code( $out, $response );
 		} finally {
 			$this->store->unlock( $token );
 			$released = true;
@@ -526,9 +522,14 @@ final class Payment_Orchestrator {
 			}
 			$session->set_status( $index, $status );
 			$this->store->save( $session );
-			Logger::log( 'confirm.failed', [ 'slug' => $slug, 'operation' => $operation, 'status' => $response->status, 'code' => $response->code, 'attempt' => $status, 'message' => $response->message ] );
+			$log = [ 'slug' => $slug, 'operation' => $operation, 'status' => $response->status, 'code' => $response->code, 'attempt' => $status, 'message' => $response->message ];
+			if ( $refused ) {
+				// The provider's own number and words (Adyen: "24", "CVC Declined"). The words stay here: "FRAUD" is not for the page
+				$log += array_intersect_key( $response->data_array(), [ 'decline_code' => 1, 'decline_reason' => 1 ] );
+			}
+			Logger::log( 'confirm.failed', $log );
 
-			return $this->pass( $response );
+			return $refused ? self::with_decline_code( $this->pass( $response ), $response ) : $this->pass( $response );
 		} finally {
 			$this->store->unlock( $token );
 		}
@@ -800,9 +801,24 @@ final class Payment_Orchestrator {
 		return max( 0, (int) apply_filters( 'cellon_payment_collection_unknown_grace_seconds', 90 ) );
 	}
 
-	/** Seconds the API gets to say why the provider refused a payment: the customer waits for it (core.js waits 7 s). */
+	/**
+	 * A decline's answer for the browser with the processor's own code (data.decline_code), when the API sends one.
+	 *
+	 * @param array{status:int, body:array<string,mixed>} $out
+	 * @return array{status:int, body:array<string,mixed>}
+	 */
+	private static function with_decline_code( array $out, Api_Response $response ): array {
+		$decline = $response->data_array()['decline_code'] ?? null;
+		if ( is_scalar( $decline ) && preg_match( '/^[A-Za-z0-9_.-]{1,64}$/', (string) $decline ) ) {
+			$out['body']['data']                 = (array) ( $out['body']['data'] ?? [] );
+			$out['body']['data']['decline_code'] = (string) $decline;
+		}
+		return $out;
+	}
+
+	/** Seconds the API gets to say why the provider refused a payment: the customer waits for it (core.js waits 10 s). */
 	private static function refusal_timeout(): int {
-		return max( 1, (int) apply_filters( 'cellon_payment_collection_refusal_timeout_seconds', 5 ) );
+		return max( 1, (int) apply_filters( 'cellon_payment_collection_refusal_timeout_seconds', 8 ) );
 	}
 
 	/**

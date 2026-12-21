@@ -243,14 +243,28 @@ The API is the backend's "Adyen checkout: funnel integration guide" v0.1 (IQTEST
 
   | `data.code` | Next gateway? | The page says |
   |---|---|---|
-  | `PAYMENT_NOT_SUCCESSFUL` | yes | the next form, "We couldn’t process your payment due to a temporary connection issue. Please try again." |
+  | `PAYMENT_NOT_SUCCESSFUL` | yes | the next form, "Your payment was not approved. Please try again or use another card." (`next_gateway`) |
   | `PAYMENT_CARD_DATA_INVALID` | no | "Your payment was declined. Please check your card details and try again." (message key `card_data`) |
   | `PAYMENT_DECLINED_FUNDS` | no | "Your payment was declined. Please use another card." (`other_card`) |
   | `PAYMENT_3DS_FAILED` | no | "Your bank did not confirm the payment. Please try again." (`three_ds_failed`) |
   | `PAYMENT_HARD_DECLINED`, `PAYMENT_BLOCKED` | never, also not after a later refusal on this page | "Your payment was declined. Please use another card." (`other_card`) |
   | `PAYMENT_DECLINED` (reason not known) | no | "Your payment was declined. Please check your card details or use another card." (`retry_same`) |
 
-  "No" keeps a fresh Adyen form (a new session). Any other code, an error, or no answer within 5 s (filter `cellon_payment_collection_refusal_timeout_seconds`) counts as `PAYMENT_NOT_SUCCESSFUL`. The question never holds up the next payment, whatever its answer. On 2026-12-16 the dev API answered `PAYMENT_NOT_SUCCESSFUL` to every refusal. `Error` moves to the next card gateway without asking. The same holds after the bank's own 3-D Secure page (its challenge in the form or a wallet's slot, or a redirect back from it). With no gateway left a `Refused` without a reason keeps a fresh form (a new session) with "Your payment was declined. Please check your card details or use another card.", or "Your bank did not confirm the payment" after the bank's page. `Cancelled` (the bank's step was left) always stays on a fresh form with that second message.
+  The error also carries **`data.decline_code`** (Adyen's `refusalReasonCode`, e.g. `"24"`) and **`data.decline_reason`** (its `refusalReason`, e.g. `"CVC Declined"`). Only `data.code` decides. The plugin passes `decline_code` to the page, as for Evervault, and writes both to its log (debug on); the words never go to the page ("FRAUD" is not for the customer). What the dev API answered on 2026-12-17 (HTTP 404 each time):
+
+  | `data.code` | Adyen's `decline_code` and `decline_reason` |
+  |---|---|
+  | `PAYMENT_NOT_SUCCESSFUL` | 2 Refused, 3 Referral (call your bank), 9 Issuer Unavailable, 10 Not supported, 15 Cancelled, 16 Shopper Cancelled, 18 Pin tries exceeded, 23 Transaction Not Permitted, 25 Restricted Card, 27 Declined Non Generic, 32 AVS Declined |
+  | `PAYMENT_CARD_DATA_INVALID` | 6 Expired Card, 8 Invalid Card Number, 24 CVC Declined |
+  | `PAYMENT_DECLINED_FUNDS` | 12 Not enough balance, 28 Withdrawal amount exceeded, 29 Withdrawal count exceeded |
+  | `PAYMENT_3DS_FAILED` | 11 3D Not Authenticated, 38 Authentication required, 39 RReq not received from DS, 42 3DS Authentication Error |
+  | `PAYMENT_HARD_DECLINED` | 5 Blocked Card, 26 Revocation Of Auth, 31 Issuer Suspected Fraud, 46 Blocked by Adyen to prevent excessive retry fees |
+  | `PAYMENT_BLOCKED` | 14 Acquirer Fraud, 20 FRAUD |
+  | `PAYMENT_DECLINED` | none of these |
+
+  2, 11 and 24 came from real test cards, the others from Adyen's test method (the card holder name; the live form has no such field).
+
+  "No" keeps a fresh Adyen form (a new session). Any other code, an error, or no answer within 8 s (filter `cellon_payment_collection_refusal_timeout_seconds`; measured 2026-12-17: 1.3 s as a rule, up to 4.8 s) counts as `PAYMENT_NOT_SUCCESSFUL`. The question never holds up the next payment, whatever its answer. `Error` moves to the next card gateway without asking. The same holds after the bank's own 3-D Secure page (its challenge in the form or a wallet's slot, or a redirect back from it). With no gateway left a `Refused` without a reason keeps a fresh form (a new session) with "Your payment was declined. Please check your card details or use another card.", or "Your bank did not confirm the payment" after the bank's page. `Cancelled` (the bank's step was left) always stays on a fresh form with that second message.
 - **A5b. No answer** (the connection drops after Pay, Adyen's server fails, or the confirm gets no answer). Adyen Web calls `onError` and then `onPaymentFailed` with the same error and no `resultCode`: not a refusal, Adyen may have taken the money. The page names the session to `/status` (`unanswered { provider, reference }`), the attempt becomes `unanswered` and that checkout takes no other payment (the page opens a new one, but tries Adyen again on the same session and confirms it here, see INTEGRATION §6). **The plugin relies on the `AUTHORISATION` webhook here:** Nexus must record the sale from it without our confirm (it does: the quiz result moved to `CROSS_SELL_OFFER_PAGE` 65 s after the payment on 2026-12-15). **It did not for three test orders on 2026-12-16** (quiz results 97108, 97110, 97114: Adyen answered `Authorised`, no confirm was sent, still `INITIAL_PAYMENT_PAGE` 6 to 20 minutes later), although 97084 was recorded after 62 s the same day: these customers have paid and get nothing. A second try on the same session is refused by Adyen, so it charges nothing. On another gateway the customer may pay again after 90 s, so a webhook that comes later can mean a second charge, which Nexus must return (A4). Nothing after 10 minutes: the payment counts as never made.
 - **A6. Redirect** (some 3-D Secure, wallets): back to `return_url?sessionId=…&redirectResult=…`. The page finishes the session in Adyen Web with what the same tab saved when it opened it, then confirms as A4 on the checkout that opened it. Another tab or browser cannot: it waits for the webhook through the status check.
 - **A7. Open with the backend** (the guide does not say):
@@ -260,7 +274,7 @@ The API is the backend's "Adyen checkout: funnel integration guide" v0.1 (IQTEST
   4. `storePaymentMethodMode: "enabled"` (not `askForConsent`: no "save card" box), `shopperReference`, `recurringProcessingModel`; the stored card must be ready for the cross sale a few seconds after the first sale.
   5. `apple_pay_recurring` amounts: Apple Pay wants major units ("4.99" for USD); the guide's example is JPY, where both are the same.
   6. The session's lifetime (Adyen's default is 1 hour): a form opened earlier fails on Pay after that.
-  7. The refusal reasons of A5 on every environment. The plugin reads them; where the API still answers `PAYMENT_NOT_SUCCESSFUL` to everything, every Adyen refusal moves to the next gateway, also a wrong CVC, an expired card or a stolen one. Also open: the code for a restricted card and for "call your bank" (with Stripe and Solidgate both move on).
+  7. The refusal reasons of A5 on live: on dev since 2026-12-17. Where the API still answers `PAYMENT_NOT_SUCCESSFUL` to everything, every Adyen refusal moves to the next gateway, also a wrong CVC, an expired card or a stolen one.
 - **A8. Testing.** Adyen test cards on a test merchant account, the test client key's allowed origins with `https://iqpro.local`. Apple Pay needs a public HTTPS domain registered in Adyen with Adyen's file at `/.well-known/apple-developer-merchantid-domain-association` (a deploy on each live domain).
 
 ---

@@ -8,7 +8,8 @@
  * BridgerPay cascades between its own PSPs first, so a decline here means every PSP declined.
  *
  * Options (Bridgerpay_Provider::browser_options): mode, session, attributes, blox { labels, placeholders,
- * style, fontsSources, classNames }, confirmPollMs, confirmTimeoutMs, threeDsTimeoutMs,
+ * errors (the message under each field that is empty or wrong), style, fontsSources, classNames },
+ * confirmPollMs, confirmTimeoutMs, threeDsTimeoutMs,
  * wallet (BLOX: Google Pay / Apple Pay in walletContainerId, default on), walletSession (extra session
  * options for that wallet widget), walletButton { height, borderRadius, googlePay: extra Google createButton
  * options } (the wallet button is always the slot's full width).
@@ -29,6 +30,9 @@
         // browser's focus ring on the name field
         ".cellon-blox--checked .bp-blox--invalid,.cellon-blox--checked .cellon-blox__input:invalid{border-color:" + INVALID_COLOR + "!important}" +
         ".cellon-blox--checked .cellon-blox__input:invalid{outline-color:" + INVALID_COLOR + "}" +
+        // Its message shows and hides with that same mark (BLOX gives no message of its own)
+        ".cellon-blox__error{display:none}" +
+        ".cellon-blox--checked .bp-blox--invalid~.cellon-blox__error,.cellon-blox--checked .cellon-blox__input:invalid~.cellon-blox__error{display:block}" +
         // The native wallet button fills the whole slot (100% wide), as tall as the PayPal button next to it
         // (options.walletButton). Google Pay is drawn in fill mode (WALLET_GOOGLE_PAY_CONFIG), so it follows the
         // slot's width; while it loads off screen the host is --pending
@@ -93,7 +97,8 @@
         label: "font-size:14px;color:#121212;text-align:left;font-weight:600",
         input: "height:48px;padding:0 14px;border:1px solid #c9ced4;border-radius:8px;font:inherit;font-size:16px;color:#121212;background:#fff;width:100%;box-sizing:border-box",
         slot: "height:48px;padding:14px;border:1px solid #c9ced4;border-radius:8px;background:#fff;box-sizing:border-box",
-        row: "display:grid;grid-template-columns:1fr 1fr;gap:12px",
+        error: "font-size:13px;line-height:1.35;text-align:left;color:" + INVALID_COLOR,
+        row: "display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start",
         threeDs: "width:100%;height:520px;border:0",
     };
 
@@ -398,6 +403,7 @@
             return CP.loadScript(BLOX_SDK, { globalName: "BP" }).then(function (BP) {
                 var labels = assign({}, DEFAULT_TEXT.labels, blox.labels);
                 var placeholders = assign({}, DEFAULT_TEXT.placeholders, blox.placeholders);
+                var errors = blox.errors || {};
                 var id = host.id || "cellon-blox-" + Math.random().toString(36).slice(2, 8);
 
                 function field(key, label, content) {
@@ -407,6 +413,12 @@
                     if (content.id) caption.htmlFor = content.id;
                     wrap.appendChild(caption);
                     wrap.appendChild(content);
+                    if (errors[key]) {
+                        var message = element("div", "error");
+                        message.setAttribute("role", "alert");
+                        message.textContent = errors[key];
+                        wrap.appendChild(message);
+                    }
                     wrap.setAttribute("data-field", key);
                     return wrap;
                 }
@@ -454,7 +466,10 @@
                     function incomplete(focusHolder) {
                         if (controller.validateAll) controller.validateAll();
                         root.classList.add("cellon-blox--checked");
-                        if (focusHolder) holder.focus();
+                        if (focusHolder) {
+                            holder.value = ""; // only spaces: empty for the browser too, so it is marked
+                            holder.focus();
+                        }
                         events.cancelled();
                         return Promise.resolve();
                     }

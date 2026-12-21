@@ -665,7 +665,10 @@
                     emit(root, "attempt-failed", { box: isDirect ? "direct" : "chain", attempt: attempt });
                 },
                 onExhausted: function (attempts) {
-                    var paid = attempts.some(function (a) { return a.failure && (a.failure.stage === "payment" || a.failure.stage === "confirm"); });
+                    // The last gateway's own payment failed. One that did not load leaves the button that reloads the
+                    // page, also when a gateway before it declined
+                    var last = attempts.length ? attempts[attempts.length - 1].failure : null;
+                    var paid = !!last && (last.stage === "payment" || last.stage === "confirm");
                     if (isDirect) {
                         // A direct provider that cannot load (no client id, not eligible) leaves quietly
                         if (!attempts.some(function (a) { return a.failure && a.failure.stage !== "load" && a.failure.stage !== "intent"; })) box.hidden = true;
@@ -680,7 +683,7 @@
                         notLoaded = true;
                         cardFailed = true;
                         render();
-                        say(messages.unavailable);
+                        if (!paying()) say(messages.unavailable); // (PayPal is being paid: what it says stays)
                     }
                     syncLayout();
                     emit(root, "exhausted", { box: isDirect ? "direct" : "chain", attempts: attempts });
@@ -698,7 +701,8 @@
                 // A card payment the customer started failed (declined, could not be processed): show the other ways
                 // to pay again. Not while its outcome is being checked ("do not pay again")
                 if (!isDirect && text && state.notice.decision !== "verify") cardFailed = true;
-                if (!text && previous.notice && state.status === "ready") say("");
+                // (also the "processing" line, when the customer closed the wallet's sheet or the form loads again)
+                if (!text && (previous.notice || previous.status === "processing") && (state.status === "ready" || state.status === "loading")) say("");
 
                 if (state.status === "processing" && previous.status !== "processing") {
                     analytics.submitted(slug);
@@ -796,7 +800,7 @@
                 return resumeClient.provider(resume.provider, "confirm", resumeBody);
             }).then(function (data) {
                 // Only a recorded sale ends the checkout here (never, e.g., one more provider step)
-                if (!data || data.paid !== true) throw CP.ApiError(messages.next_gateway, 0, "not_paid", data);
+                if (!data || data.paid !== true) throw CP.ApiError(messages.not_processed || CP.defaultMessages.not_processed, 0, "not_paid", data);
                 succeed({ gateway: resume.provider, accountId: resumeAccount, data: data }, resumeClient);
             }).catch(function (error) {
                 cleanUrl();
